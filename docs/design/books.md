@@ -17,3 +17,16 @@
   book, and an update before a snapshot raises `DataInputError`.
 - Checks: Kraken's worked example (3310070434); trailing zeros and exponent formatting;
   deletes and truncation; loud failures. Live: `scripts/kraken_live_check.py`. ADR-0002.
+
+## Binance (`binance.py`)
+- `parse_event`: a `depthUpdate` event (`U`, `u`, event time, changed levels; size 0 deletes)
+  or None. `parse_snapshot`: the REST snapshot with `lastUpdateId`.
+- `BinanceBook`: buffers events until `on_snapshot` (False if the snapshot is older than the
+  buffer: fetch again), drops events the snapshot already holds, requires the first kept
+  event to straddle the snapshot's id, then requires contiguous events; a jump raises
+  `SequenceGapError` and unsyncs. It records how deep the sync snapshot reached
+  (`bid_floor`, `ask_ceiling`).
+- `compare`: against a fresh snapshot taken inside the book's last event, every level that
+  event did not touch must match, within the window both books cover.
+- Live: `scripts/binance_live_check.py` pauses applying events while a snapshot downloads, so
+  the comparison is exact. ADR-0003.
