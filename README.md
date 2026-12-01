@@ -8,7 +8,7 @@ An independent research project on market microstructure. Live order books for B
 are recorded from Kraken and Binance's public feeds and rebuilt update by update: every
 Kraken update is checked against the exchange's own CRC32 checksum, and Binance's book against
 its sequence numbers and fresh snapshots. Gaps are logged, never filled. Equity order books
-come from LOBSTER's free Nasdaq sample days. Later parts measure microstructure statistics
+are rebuilt order by order from Nasdaq's raw TotalView-ITCH 5.0 feed. Later parts measure microstructure statistics
 (spreads, order-flow imbalance, price impact), test short-horizon prediction honestly after
 fees and latency, simulate order flow, and port the book to C++.
 
@@ -36,7 +36,7 @@ resync goes to an event log, and nothing is filled in ([design](docs/design/reco
 
 | Part | Topic | Progress |
 |---|---|---|
-| H1 | Order-book data engineering: Kraken and Binance recorders, book reconstruction checked against checksums and snapshots, LOBSTER loader | In progress: Kraken book verified against the exchange checksum on every live message; Binance book synced with gap detection and matching fresh snapshots level for level; a recorder that verifies while it records ([design](docs/design/books.md)) |
+| H1 | Order-book data engineering: Kraken and Binance recorders, book reconstruction checked against checksums and snapshots, a Nasdaq ITCH 5.0 parser | In progress: Kraken book verified against the exchange checksum on every live message; Binance book synced with gap detection and matching fresh snapshots level for level; a recorder that verifies while it records; Nasdaq ITCH books for AAPL and MSFT with no integrity failures over a full day and closing crosses equal to the official closes ([design](docs/design/books.md)) |
 | H2 | Microstructure statistics: spreads, trade signs, order-flow imbalance, microprice, impact, realised vol and the signature plot | Planned |
 | H3 | Short-horizon prediction after fees and latency | Planned |
 | H4 | Order-flow simulation and optimal execution | Planned |

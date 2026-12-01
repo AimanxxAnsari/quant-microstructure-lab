@@ -30,3 +30,17 @@
   event did not touch must match, within the window both books cover.
 - Live: `scripts/binance_live_check.py` pauses applying events while a snapshot downloads, so
   the comparison is exact. ADR-0003.
+
+## Nasdaq ITCH 5.0 (`itch.py`)
+- `messages(stream)`: every message from a `NASDAQ_ITCH50.gz` file (2-byte length prefix),
+  read in 16 MB chunks; a file that ends inside a message raises.
+- `scan(path, symbols)`: learns each symbol's stock locate from the Stock Directory (`R`),
+  tracks market hours from System Events (`Q` to `M`), checks the length of every parsed
+  message against the specification, and feeds the chosen symbols to `OrderBook`.
+- `OrderBook`: orders by reference (side, Price(4) integer price, shares) and displayed size per
+  level; adds (`A`, `F`), executions (`E`, and `C` counted only when printable), cancels (`X`),
+  deletes (`D`), replaces (`U`), hidden trades (`P`) and crosses (`Q`). Best prices from heaps
+  with lazy deletion. It counts problems (orders referenced but missing, sizes below zero) and
+  crossed books during market hours.
+- Checks: synthetic files built byte by byte from the specification; on a real day, the
+  integrity counts and the closing cross against the official close. ADR-0005.

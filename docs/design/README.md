@@ -8,7 +8,7 @@ Design docs describe how each component works. Decision records (in
 | Component | Doc | Part |
 |---|---|---|
 | Units, timestamps, prices and data rules | [conventions.md](conventions.md) | all |
-| Order books: the L2 book, Kraken's checksum, Binance's snapshot plus diff sync | [books.md](books.md) | H1 |
+| Order books: the L2 book, Kraken's checksum, Binance's snapshot plus diff sync, Nasdaq ITCH 5.0 | [books.md](books.md) | H1 |
 | Recording: raw storage, the event log, verification while recording | [recording.md](recording.md) | H1 |
 
 ## Key decisions and trade-offs
@@ -19,3 +19,4 @@ Design docs describe how each component works. Decision records (in
 | [0002](../decisions/ADR-0002-kraken-book-checksum.md) | Exact `Decimal` book from Kraken's JSON text, CRC32 checksum of the top 10 levels verified on every message, truncation to the subscribed depth | Floats rejected (trailing zeros are in the checksum); `str()` formatting rejected (exponent notation) |
 | [0003](../decisions/ADR-0003-binance-sync.md) | Binance's documented snapshot plus diff sync with loud gaps; checked against fresh snapshots, pausing events so untouched levels must match exactly, inside the depth the sync snapshot reached | Comparing with any snapshot rejected (its id falls inside an event); deeper levels left unverified |
 | [0004](../decisions/ADR-0004-recorder.md) | Record every raw message (and Binance snapshots) to 10-minute zstd Parquet files, verify while recording, log every interruption, never fill | Storing book states only rejected (cannot be rechecked); hourly files rejected (a crash loses an hour) |
+| [0005](../decisions/ADR-0005-itch-instead-of-lobster.md) | Nasdaq ITCH 5.0 (free full days) instead of LOBSTER, whose free samples are gone; pure-Python streaming parser and an order-by-order book with integrity checks and the closing cross against the official close | LOBSTER trial rejected (not available without qualifying); crypto-only rejected |
