@@ -83,6 +83,27 @@ class Order:
     shares: int
 
 
+@dataclass
+class Tape:
+    """What H2 needs from a day, in message order. Every row carries the symbol's message
+    sequence number, so "the quote before a trade" is decided by order, not by timestamps
+    (many messages share a nanosecond).
+
+    quotes: (seq, ts, bid, bid size, ask, ask size) each time the top of the book changes
+        (prices Price(4); 0 when a side is empty).
+    trades: (seq, ts, price, shares, sign, hidden). ``sign`` is the true aggressor: an
+        execution of a resting buy order is seller-initiated (-1), of a resting sell order
+        buyer-initiated (+1). Hidden-order trades (``P``) carry no usable side (the field is
+        always "B" since 2014): sign 0, hidden 1. Crosses and non-printable executions are
+        left out.
+    """
+
+    quotes: list[tuple[int, int, int, int, int, int]] = field(default_factory=list)
+    trades: list[tuple[int, int, int, int, int, int]] = field(default_factory=list)
+    seq: int = 0
+    _top: tuple[int, int, int, int] = (0, 0, 0, 0)
+
+
 @dataclass(eq=False)  # compared by identity, never field by field
 class OrderBook:
     """One symbol's order-by-order book with displayed size per level, checked as it goes."""
@@ -97,6 +118,7 @@ class OrderBook:
     executed_shares: int = 0  # displayed executions (E, printable C)
     hidden_shares: int = 0  # non-displayed trades (P)
     crosses: list[tuple[str, int, int]] = field(default_factory=list)  # (type, price, shares)
+    tape: Tape | None = None
     _heaps: dict[str, list[int]] = field(default_factory=lambda: {"B": [], "S": []})
 
     # ---------------------------------------------------------------- levels
@@ -158,19 +180,50 @@ class OrderBook:
         self._add_level(side, price, shares)
         self._check_cross()
 
+    def _record_trade(self, ts: int, ref: int, shares: int, price: int | None) -> None:
+        """Before an execution changes the book: price (the order's own unless given) and the
+        true sign from the resting order's side."""
+        if self.tape is None:
+            return
+        order = self.orders.get(ref)
+        if order is not None:
+            sign = -1 if order.side == "B" else 1
+            self.tape.trades.append((self.tape.seq, ts, order.price if price is None else price,
+                                     shares, sign, 0))  # fmt: skip
+
+    def _record_top(self, ts: int) -> None:
+        if self.tape is None:
+            return
+        bid, ask = self.best("B"), self.best("S")
+        top = (bid or 0, self.levels["B"].get(bid, 0) if bid else 0,
+               ask or 0, self.levels["S"].get(ask, 0) if ask else 0)  # fmt: skip
+        if top != self.tape._top:
+            self.tape._top = top
+            self.tape.quotes.append((self.tape.seq, ts, *top))
+
     def on_message(self, msg: bytes) -> None:
         kind = msg[:1].decode()
         self.counts[kind] += 1
         body = msg[11:]
+        ts = int.from_bytes(msg[5:11], "big")
+        if self.tape is not None:
+            self.tape.seq += 1
+        self._apply(kind, body, ts)
+        self._record_top(ts)
+
+    def _apply(self, kind: str, body: bytes, ts: int) -> None:
         if kind in "AF":
             ref, side, shares, _, price = _ADD.unpack_from(body)
             self.add(ref, side.decode(), shares, price)
         elif kind == "E":
             ref, shares, _ = _EXEC.unpack_from(body)
+            self._record_trade(ts, ref, shares, None)
             if self._reduce(ref, shares, "execution") is not None:
                 self.executed_shares += shares
         elif kind == "C":
-            ref, shares, _, printable, _ = _EXEC_PRICE.unpack_from(body)
+            ref, shares, _, printable, exec_price = _EXEC_PRICE.unpack_from(body)
+            if printable == b"Y":
+                self._record_trade(ts, ref, shares, exec_price)
             if self._reduce(ref, shares, "execution") is not None and printable == b"Y":
                 self.executed_shares += shares
         elif kind == "X":
@@ -187,8 +240,10 @@ class OrderBook:
                 assert order is not None
                 self.add(new, order.side, shares, price)
         elif kind == "P":
-            _, _, shares, _, _, _ = _TRADE.unpack_from(body)
+            _, _, shares, _, trade_price, _ = _TRADE.unpack_from(body)
             self.hidden_shares += shares
+            if self.tape is not None:
+                self.tape.trades.append((self.tape.seq, ts, trade_price, shares, 0, 1))
         elif kind == "Q":
             shares, _, price, _, cross_type = _CROSS.unpack_from(body)
             self.crosses.append((cross_type.decode(), price, shares))
@@ -202,11 +257,12 @@ class ScanResult:
     system_events: list[tuple[int, str]]  # (timestamp ns, event code)
 
 
-def scan(path: Path | str, symbols: tuple[str, ...]) -> ScanResult:
-    """Read a whole ITCH file and build an order book for each of ``symbols``."""
+def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False) -> ScanResult:
+    """Read a whole ITCH file and build an order book for each of ``symbols``; with ``tape``,
+    each book also records its quotes and trades (``Tape``)."""
     want = {s.ljust(8).encode(): s for s in symbols}
     locate: dict[int, OrderBook] = {}
-    books = {s: OrderBook(s) for s in symbols}
+    books = {s: OrderBook(s, tape=Tape() if tape else None) for s in symbols}
     by_type: Counter[str] = Counter()
     events: list[tuple[int, str]] = []
     found: set[str] = set()
