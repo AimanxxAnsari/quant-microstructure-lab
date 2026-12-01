@@ -1,0 +1,25 @@
+# Recording
+
+`make record` (or `uv run python -m quant_micro.recorder --hours H --root data/raw`) records
+until stopped (Ctrl-C) or for H hours.
+
+## What is stored (`storage.py`)
+- Rows `(recv_ns, venue, channel, payload)`: local receive time in UTC nanoseconds, the venue,
+  a channel tag (`book`, `trade`, `depth`, `control`, `snapshot:<SYMBOL>`) and the message text
+  exactly as received.
+- zstd Parquet, one file per venue every 10 minutes:
+  `data/raw/<venue>/<YYYY-MM-DD>/<HH>/<HHMMSS>-<n>.parquet`. `read_raw(paths)` returns the rows
+  in receive-time order.
+- `data/raw/events-<YYYY-MM-DD>.jsonl`: one line per connect, disconnect (with seconds since
+  the last message), gap, checksum mismatch, resync (`synced`, `stale`) and snapshot check
+  (levels compared and mismatched).
+
+## While recording (`recorder.py`)
+- Kraken: `book` (depth 25) and `trade` for BTC/USD and ETH/USD; every book message is
+  checksum-verified, and a mismatch reopens the connection for a fresh snapshot.
+- Binance: `@depth@100ms` and `@trade` for BTCUSDT and ETHUSDT; books synced by
+  `binance.Tracker` from REST snapshots (recorded) and compared with a fresh snapshot every 10
+  minutes; a gap is logged and the book resynced.
+- A connection silent for 60 seconds counts as dropped; reconnects back off up to 60 seconds.
+  Nothing is ever filled in: a hole in the data stays a hole, and it is in the event log.
+- Size: about 1 GB a day for the four books and trades.
