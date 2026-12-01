@@ -25,7 +25,7 @@ Market data are never committed: the recorder and loaders write to `data/` (git-
 
 | Part | Topic | Progress |
 |---|---|---|
-| H1 | Order-book data engineering: Kraken and Binance recorders, book reconstruction checked against checksums and snapshots, LOBSTER loader | In progress: repository set up |
+| H1 | Order-book data engineering: Kraken and Binance recorders, book reconstruction checked against checksums and snapshots, LOBSTER loader | In progress: Kraken book verified against the exchange checksum on every live message ([design](docs/design/books.md)) |
 | H2 | Microstructure statistics: spreads, trade signs, order-flow imbalance, microprice, impact, realised vol and the signature plot | Planned |
 | H3 | Short-horizon prediction after fees and latency | Planned |
 | H4 | Order-flow simulation and optimal execution | Planned |
