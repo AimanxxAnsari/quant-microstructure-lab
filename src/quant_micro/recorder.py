@@ -13,8 +13,9 @@ again. While recording:
   resynced.
 
 A dropped connection is logged with the time since the last message and reopened with
-backoff; nothing is ever filled in. The connection and the snapshot fetch are injected, so
-tests run offline.
+backoff; nothing is ever filled in. Every 10 minutes the local clock's offset from an NTP
+server is logged, so delays against exchange timestamps can be corrected. The connection, the
+snapshot fetch and the clock probe are injected, so tests run offline.
 """
 
 from __future__ import annotations
@@ -49,6 +50,26 @@ class Socket(Protocol):
 
 Connect = Callable[[str], AbstractAsyncContextManager[Socket]]
 Fetch = Callable[[str], Coroutine[Any, Any, bytes]]
+ClockProbe = Callable[[], Coroutine[Any, Any, float | None]]
+SNTP = ("sntp", "-t", "2", "time.apple.com")
+
+
+async def sntp_offset_ms() -> float | None:
+    """The local clock's offset from an NTP server in ms (positive: the local clock is behind),
+    via macOS's ``sntp``; None if it is unavailable or fails."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *SNTP, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+    except (OSError, TimeoutError):
+        return None
+    for token in out.decode(errors="replace").split():
+        try:
+            return float(token) * 1000.0
+        except ValueError:
+            continue
+    return None
 
 
 def _default_connect(url: str) -> AbstractAsyncContextManager[Socket]:
@@ -81,16 +102,33 @@ class Recorder:
     binance_symbols: tuple[str, ...] = BINANCE_SYMBOLS
     kraken_depth: int = 25
     check_seconds: float = 600.0
+    clock_seconds: float = 600.0
+    clock_probe: ClockProbe = sntp_offset_ms
     max_backoff: float = 60.0
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     last_recv: dict[str, int] = field(default_factory=dict)
 
     async def run(self) -> None:
+        # start and stop are logged so a deliberate restart is never mistaken for a dropout
+        self.log.log("recorder", "start")
         try:
-            await asyncio.gather(self._forever("kraken", self._kraken),
-                                 self._forever("binance", self._binance))  # fmt: skip
+            await asyncio.gather(
+                self._forever("kraken", self._kraken),
+                self._forever("binance", self._binance),
+                self._clock(),
+            )
         finally:
             self.sink.flush()
+            self.log.log("recorder", "stop")
+
+    async def _clock(self) -> None:
+        """Log the local clock's offset every ``clock_seconds``: receive times are local, so
+        delays against exchange timestamps need it (a Mac was 93 ms behind in testing)."""
+        while not self.stop.is_set():
+            offset = await self.clock_probe()
+            if offset is not None:
+                self.log.log("recorder", "clock", offset_ms=offset)
+            await self._sleep(self.clock_seconds)
 
     async def _forever(self, venue: str, session: Callable[[], Awaitable[None]]) -> None:
         """Run sessions until stopped, reconnecting with backoff and logging each drop."""

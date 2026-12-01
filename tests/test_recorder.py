@@ -78,8 +78,12 @@ def _recorder(tmp_path: Path, conn: FakeConnect, **kw: object) -> Recorder:
         await asyncio.Event().wait()
         return b""
 
+    async def clock() -> float | None:
+        return 12.5
+
+    fetch = kw.pop("fetch", no_fetch)
     return Recorder(ParquetSink(tmp_path, 3600), EventLog(tmp_path), connect=conn,
-                    fetch=kw.pop("fetch", no_fetch), max_backoff=0.01, **kw)  # type: ignore[arg-type]  # fmt: skip
+                    fetch=fetch, clock_probe=clock, max_backoff=0.01, **kw)  # type: ignore[arg-type]  # fmt: skip
 
 
 def test_kraken_disconnect_is_logged_and_reconnected_never_filled(tmp_path: Path) -> None:
@@ -91,6 +95,9 @@ def test_kraken_disconnect_is_logged_and_reconnected_never_filled(tmp_path: Path
     assert conn.opened["kraken"] == 2
     assert rec.log.count("connect") >= 2 and rec.log.count("disconnect") >= 1
     assert rec.log.count("checksum_mismatch") == 0
+    assert rec.log.count("start") == 1 and rec.log.count("stop") == 1
+    clocks = [e for e in rec.log.events if e["kind"] == "clock"]
+    assert clocks and clocks[0]["offset_ms"] == 12.5
     rows = read_raw(rec.sink.written).to_pylist()
     kraken_rows = [r for r in rows if r["venue"] == "kraken"]
     assert [r["channel"] for r in kraken_rows] == ["book", "book", "book"]  # 2 sessions, raw
