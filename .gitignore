@@ -1,0 +1,27 @@
+# --- Secrets: NEVER committed ---
+.env
+.env.*
+!.env.example
+
+# --- Data: recorded and downloaded market data are never committed ---
+/data/
+
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+*.egg-info
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Private notes folder, never committed
+/local-brain/

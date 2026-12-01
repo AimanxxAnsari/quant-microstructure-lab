@@ -1,0 +1,71 @@
+[project]
+name = "quant-microstructure-lab"
+version = "0.1.0"
+description = "Market microstructure research on free data: order books recorded and rebuilt from Kraken, Binance and LOBSTER, checked against the exchanges' own checksums and snapshots."
+readme = "README.md"
+authors = [
+    { name = "AimanxxAnsari", email = "48129598+AimanxxAnsari@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.0",
+]
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.100",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=8.0",
+    "ruff>=0.17.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quant_micro"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# The library is checked strictly (ADR-0001). Flags listed one by one: `strict = true` inside an
+# override leaks to every module in mypy 2.x.
+[[tool.mypy.overrides]]
+module = ["quant_micro.*"]
+check_untyped_defs = true
+disallow_any_generics = true
+disallow_incomplete_defs = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
+disallow_untyped_decorators = true
+disallow_untyped_defs = true
+extra_checks = true
+no_implicit_reexport = true
+strict_equality = true
+warn_return_any = true
+
+# The chart helpers wrap matplotlib, whose figure objects are loosely typed.
+[[tool.mypy.overrides]]
+module = ["quant_micro.plotting"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+warn_return_any = false
+disallow_any_generics = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY"]
