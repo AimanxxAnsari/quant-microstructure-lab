@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck
+.PHONY: install hooks test lint typecheck record
 
 install:
 	uv sync --all-groups
@@ -14,3 +14,6 @@ lint:
 
 typecheck:
 	uv run mypy
+
+record:
+	uv run python -m quant_micro.recorder

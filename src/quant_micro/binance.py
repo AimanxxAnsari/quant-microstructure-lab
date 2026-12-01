@@ -195,3 +195,66 @@ def compare(book: L2Book, snap: Snapshot, touched: dict[Side, set[Decimal]] | No
 
 def _union(a: dict[Decimal, Decimal], b: dict[Decimal, Decimal]) -> Iterable[Decimal]:
     return sorted(set(a) | set(b))
+
+
+@dataclass
+class Tracker:
+    """A ``BinanceBook`` plus the live snapshot checks, with no I/O: the caller fetches
+    snapshots and passes them in.
+
+    Sync: ``needs_snapshot`` until ``on_snapshot`` accepts one. Check: ``begin_check`` holds
+    incoming events while a fresh snapshot downloads; ``on_snapshot`` then applies the held
+    events up to the one straddling the snapshot's id, compares every level that event did not
+    touch, and applies the rest. Gaps raise ``SequenceGapError`` (call ``reset``, then sync).
+    """
+
+    symbol: str
+    bb: BinanceBook = field(init=False)
+    held: list[DepthEvent] | None = None
+
+    def __post_init__(self) -> None:
+        self.bb = BinanceBook(self.symbol)
+
+    @property
+    def needs_snapshot(self) -> bool:
+        return not self.bb.synced
+
+    def reset(self) -> None:
+        self.bb.reset()
+        self.held = None
+
+    def begin_check(self) -> None:
+        if self.bb.synced and self.held is None:
+            self.held = []
+
+    def on_event(self, ev: DepthEvent) -> None:
+        if self.held is not None:
+            self.held.append(ev)
+        else:
+            self.bb.on_event(ev)
+
+    def on_snapshot(self, snap: Snapshot) -> str | Comparison:
+        """'synced' or 'stale' (fetch again) when syncing; a Comparison, or 'skipped' when the
+        snapshot is older than the book, when checking."""
+        if self.held is None:
+            return "synced" if self.bb.on_snapshot(snap) else "stale"
+        held, self.held = self.held, None
+        if self.bb.last_id is None or snap.last_id < self.bb.last_id:
+            for e in held:
+                self.bb.on_event(e)
+            return "skipped"
+        touched: dict[Side, set[Decimal]] = {Side.BID: set(), Side.ASK: set()}
+        rest = []
+        for e in held:
+            if self.bb.last_id is not None and self.bb.last_id >= snap.last_id:
+                rest.append(e)
+                continue
+            self.bb.on_event(e)
+            if e.first_id <= snap.last_id < e.final_id:
+                touched = {Side.BID: e.prices(Side.BID), Side.ASK: e.prices(Side.ASK)}
+        result: str | Comparison = "skipped"
+        if self.bb.last_id is not None and self.bb.last_id >= snap.last_id:
+            result = compare(self.bb.book, snap, touched, self.bb.bid_floor, self.bb.ask_ceiling)
+        for e in rest:
+            self.bb.on_event(e)
+        return result

@@ -2,11 +2,10 @@
 
     uv run python scripts/binance_live_check.py [seconds] [check_every_seconds]
 
-A manual check against the real feed (not run in CI, which is offline). Syncs BTCUSDT and
-ETHUSDT from the diff-depth stream and a REST snapshot, then every few seconds pauses applying
-events, fetches a new snapshot, applies events up to the one that straddles its id, and
-compares every level that event did not touch. Prints events applied, gaps and mismatches;
-exits non-zero on a mismatch or gap.
+A manual check against the real feed (not run in CI, which is offline), using the same
+``binance.Tracker`` as the recorder: sync BTCUSDT and ETHUSDT, then every few seconds compare
+each book with a fresh snapshot (exactly, by holding events while it downloads). Prints events,
+gaps and mismatches; exits non-zero on a gap, a mismatch or a crossed book.
 """
 
 from __future__ import annotations
@@ -15,125 +14,67 @@ import asyncio
 import json
 import sys
 import time
-import urllib.request
-from decimal import Decimal
 
 import websockets
 
-from quant_micro.binance import (
-    REST_URL,
-    STREAM_URL,
-    BinanceBook,
-    DepthEvent,
-    compare,
-    parse_event,
-    parse_snapshot,
-)
-from quant_micro.book import Side
+from quant_micro import binance
 from quant_micro.errors import SequenceGapError
+from quant_micro.recorder import _default_fetch
 
 SYMBOLS = ("BTCUSDT", "ETHUSDT")
-LIMIT = 1000  # snapshot levels per side
-
-
-def fetch(symbol: str) -> bytes:
-    url = f"{REST_URL}?symbol={symbol}&limit={LIMIT}"
-    req = urllib.request.Request(url, headers={"User-Agent": "quant-microstructure-lab"})
-    with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 (fixed https URL)
-        body: bytes = r.read()
-        return body
-
-
-class Checker:
-    def __init__(self, symbol: str) -> None:
-        self.bb = BinanceBook(symbol)
-        self.events = self.checks = self.compared = self.mismatched = self.gaps = 0
-        self.paused: list[DepthEvent] | None = None  # events held during a check
-        self.task: asyncio.Task[bytes] | None = None
-
-    def start_check(self) -> None:
-        self.paused = []
-        self.task = asyncio.create_task(asyncio.to_thread(fetch, self.bb.symbol))
-
-    def on_event(self, e: DepthEvent) -> None:
-        if self.paused is not None:
-            self.paused.append(e)
-            return
-        self.bb.on_event(e)
-        self.events += 1
-
-    def finish_check(self) -> None:
-        assert self.task is not None and self.paused is not None
-        snap = parse_snapshot(self.task.result())
-        held, self.paused, self.task = self.paused, None, None
-        if self.bb.last_id is None or snap.last_id < self.bb.last_id:
-            for e in held:  # the snapshot is older than our book: no exact comparison
-                self.on_event(e)
-            return
-        touched: dict[Side, set[Decimal]] = {Side.BID: set(), Side.ASK: set()}
-        rest = []
-        for e in held:
-            if self.bb.last_id is not None and self.bb.last_id >= snap.last_id:
-                rest.append(e)
-                continue
-            self.on_event(e)
-            if e.first_id <= snap.last_id <= e.final_id and e.final_id > snap.last_id:
-                touched = {Side.BID: e.prices(Side.BID), Side.ASK: e.prices(Side.ASK)}
-        if self.bb.last_id is None or self.bb.last_id < snap.last_id:
-            rest_ids = [e.final_id for e in rest]
-            print(f"{self.bb.symbol}: snapshot {snap.last_id} beyond held events {rest_ids[:3]}")
-        else:
-            c = compare(self.bb.book, snap, touched, self.bb.bid_floor, self.bb.ask_ceiling)
-            self.checks += 1
-            self.compared += c.compared
-            self.mismatched += c.mismatched
-            for x in c.examples:
-                print(f"{self.bb.symbol} MISMATCH {x}")
-        for e in rest:
-            self.on_event(e)
 
 
 async def run(seconds: float, every: float) -> int:
-    checkers = {s: Checker(s) for s in SYMBOLS}
+    trackers = {s: binance.Tracker(s) for s in SYMBOLS}
+    tasks: dict[str, asyncio.Task[bytes] | None] = {
+        s: asyncio.create_task(_default_fetch(s)) for s in SYMBOLS
+    }
+    stats = {s: {"events": 0, "gaps": 0, "checks": 0, "compared": 0, "mismatched": 0}
+             for s in SYMBOLS}  # fmt: skip
     streams = "/".join(f"{s.lower()}@depth@100ms" for s in SYMBOLS)
-    url = STREAM_URL.replace("/ws", "/stream") + f"?streams={streams}"
+    url = binance.STREAM_URL.replace("/ws", "/stream") + f"?streams={streams}"
     end, next_check = time.monotonic() + seconds, time.monotonic() + every
     async with websockets.connect(url, max_size=2**24) as ws:
-        for s in SYMBOLS:  # sync: buffer, then snapshot
-            checkers[s].task = asyncio.create_task(asyncio.to_thread(fetch, s))
         while time.monotonic() < end:
             raw = await asyncio.wait_for(ws.recv(), timeout=30)
-            e = parse_event(json.dumps(json.loads(raw)["data"]))
-            if e is None:
+            ev = binance.parse_event(json.dumps(json.loads(raw)["data"]))
+            if ev is None:
                 continue
-            c = checkers[e.symbol]
+            tr, st = trackers[ev.symbol], stats[ev.symbol]
             try:
-                c.on_event(e)
-                if not c.bb.synced and c.task is not None and c.task.done():
-                    if not c.bb.on_snapshot(parse_snapshot(c.task.result())):
-                        c.task = asyncio.create_task(asyncio.to_thread(fetch, e.symbol))
-                    else:
-                        c.task = None
-                elif c.paused is not None and c.task is not None and c.task.done():
-                    c.finish_check()
-            except SequenceGapError as err:
-                c.gaps += 1
-                print("GAP", err)
-                c.bb.reset()
-                c.task = asyncio.create_task(asyncio.to_thread(fetch, e.symbol))
+                tr.on_event(ev)
+                st["events"] += 1
+            except SequenceGapError as e:
+                st["gaps"] += 1
+                print("GAP", e)
+                tr.reset()
+                tasks[ev.symbol] = asyncio.create_task(_default_fetch(ev.symbol))
+            for s, task in tasks.items():
+                if task is None or not task.done():
+                    continue
+                tasks[s] = None
+                result = trackers[s].on_snapshot(binance.parse_snapshot(task.result()))
+                if result == "stale":
+                    tasks[s] = asyncio.create_task(_default_fetch(s))
+                elif isinstance(result, binance.Comparison):
+                    stats[s]["checks"] += 1
+                    stats[s]["compared"] += result.compared
+                    stats[s]["mismatched"] += result.mismatched
+                    for x in result.examples:
+                        print(f"{s} MISMATCH {x}")
             if time.monotonic() > next_check:
-                for ch in checkers.values():
-                    if ch.bb.synced and ch.paused is None and ch.task is None:
-                        ch.start_check()
                 next_check = time.monotonic() + every
+                for s, tr in trackers.items():
+                    if not tr.needs_snapshot and tasks[s] is None:
+                        tr.begin_check()
+                        tasks[s] = asyncio.create_task(_default_fetch(s))
     bad = 0
-    for s, c in checkers.items():
-        crossed = c.bb.book.crossed()
-        print(
-            f"{s}: {c.events:,} events applied, {c.gaps} gaps, {c.checks} snapshot checks, "
-            f"{c.compared:,} levels compared, {c.mismatched} mismatched, crossed {crossed}"
-        )
-        bad += c.gaps + c.mismatched + int(crossed)
+    for s, st in stats.items():
+        crossed = trackers[s].bb.book.crossed()
+        print(f"{s}: {st['events']:,} events, {st['gaps']} gaps, {st['checks']} snapshot checks, "
+              f"{st['compared']:,} levels compared, {st['mismatched']} mismatched, "
+              f"crossed {crossed}")  # fmt: skip
+        bad += st["gaps"] + st["mismatched"] + int(crossed)
     return 1 if bad else 0
 
 

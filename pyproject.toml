@@ -10,6 +10,7 @@ requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.11.2",
     "numpy>=2.0",
+    "pyarrow>=26.0.1",
     "websockets>=17.4",
 ]
 
@@ -63,6 +64,11 @@ disallow_incomplete_defs = false
 disallow_untyped_calls = false
 warn_return_any = false
 disallow_any_generics = false
+
+# pyarrow ships no type information.
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100
