@@ -32,6 +32,12 @@ later. While recording, every Kraken book update is checked against the exchange
 and each Binance book against a fresh snapshot every 10 minutes; every disconnect, gap and
 resync goes to an event log, and nothing is filled in ([design](docs/design/recording.md)).
 
+## Data quality
+
+<!-- QUALITY:START -->
+Results appear here after the first multi-day recording (`make record`, then `make quality`).
+<!-- QUALITY:END -->
+
 ## Roadmap
 
 | Part | Topic | Progress |

@@ -23,3 +23,16 @@ until stopped (Ctrl-C) or for H hours.
 - A connection silent for 60 seconds counts as dropped; reconnects back off up to 60 seconds.
   Nothing is ever filled in: a hole in the data stays a hole, and it is in the event log.
 - Size: about 1 GB a day for the four books and trades.
+
+## Data quality (`quality.py`, `make quality`)
+- Reads the raw files back one at a time (memory stays flat) and checks everything again
+  offline: Kraken book messages replayed and checksum-verified; Binance depth events replayed
+  from the recorded snapshots, split into sessions at the recorder's connect events; trade ids
+  checked for skips (inside a session, or across a break); silences over 5 seconds labelled
+  by the event log (restart, disconnect, unexplained).
+- Delay = local receive time minus the exchange's timestamp, signed, 1 ms bins, corrected by
+  the recorder's clock readings (`sntp` against time.apple.com every 10 minutes; positive
+  offset: the local clock is behind). In testing the Mac was 93 ms behind, which made 92% of
+  Kraken's raw delays negative; delays before the first reading are reported as uncorrected.
+- The recorder also logs `start` and `stop`, so a deliberate restart is not mistaken for a
+  dropout. ADR-0006.
