@@ -61,8 +61,17 @@ def test_first_event_must_straddle_the_snapshot() -> None:
         bb.on_snapshot(SNAP)
 
 
+def test_snapshot_before_any_event_is_refused() -> None:
+    # found live: a snapshot taken before the stream's first event made a false gap
+    bb = BinanceBook("BTCUSDT")
+    assert bb.on_snapshot(SNAP) is False
+    bb.on_event(ev(150, 160))  # the stream starts after the snapshot
+    assert bb.on_snapshot(SNAP) is False  # too old: fetch again, not a gap
+
+
 def test_gaps_are_loud_and_old_events_are_ignored() -> None:
     bb = BinanceBook("BTCUSDT")
+    bb.on_event(ev(101, 101))
     assert bb.on_snapshot(SNAP)
     bb.on_event(ev(95, 100, {"99": "9"}))  # already in the snapshot: ignored
     assert dict(bb.book.top(Side.BID))[D("99")] == D("1")
@@ -88,17 +97,23 @@ def test_random_streams_rebuild_exactly_and_any_dropped_event_is_caught(
         ref.apply(Side.BID, D(str(90 + price)), D(str(qty)))
         next_id += size
     bb = BinanceBook("BTCUSDT")
-    assert bb.on_snapshot(Snapshot(100, (), ()))
-    for e in events:
+    for e in events:  # buffered, then synced from the snapshot
         bb.on_event(e)
+    assert bb.on_snapshot(Snapshot(100, (), ()))
     assert bb.book.top(Side.BID) == ref.top(Side.BID)
-    # drop one event (not the last): the next one must raise
-    drop = data.draw(st.integers(0, len(events) - 2))
-    bb2 = BinanceBook("BTCUSDT")
-    bb2.on_snapshot(Snapshot(100, (), ()))
-    with pytest.raises(SequenceGapError):
-        for i, e in enumerate(events):
-            if i != drop:
+    # dropping the first event leaves a hole before the stream: the snapshot must be refused
+    first_missing = BinanceBook("BTCUSDT")
+    for e in events[1:]:
+        first_missing.on_event(e)
+    assert first_missing.on_snapshot(Snapshot(100, (), ())) is False
+    # dropping any later event (not the last) must raise a gap
+    drop = data.draw(st.integers(1, len(events) - 2)) if len(events) > 2 else None
+    if drop is not None:
+        bb2 = BinanceBook("BTCUSDT")
+        bb2.on_event(events[0])
+        assert bb2.on_snapshot(Snapshot(100, (), ()))
+        with pytest.raises(SequenceGapError):
+            for e in events[1:drop] + events[drop + 1 :]:
                 bb2.on_event(e)
 
 
@@ -118,6 +133,7 @@ def test_compare_finds_stale_levels_and_skips_touched_ones() -> None:
 
 def test_levels_beyond_the_sync_snapshot_are_not_compared() -> None:
     bb = BinanceBook("BTCUSDT")
+    bb.on_event(ev(101, 101))
     assert bb.on_snapshot(Snapshot(100, ((D("99"), D("1")), (D("98"), D("2"))),
                                    ((D("101"), D("1")),)))  # fmt: skip
     assert (bb.bid_floor, bb.ask_ceiling) == (D("98"), D("101"))

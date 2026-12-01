@@ -6,7 +6,8 @@ Stream ``<symbol>@depth@100ms`` sends ``depthUpdate`` events: first and last upd
 "how to manage a local order book correctly", spot):
 
 1. buffer stream events; fetch a snapshot;
-2. if the snapshot's ``lastUpdateId`` L is older than the first buffered ``U``, fetch again;
+2. if no event is buffered yet, or the snapshot's ``lastUpdateId`` L leaves a hole before the
+   first buffered ``U`` (L + 1 < U), fetch again;
 3. drop buffered events with ``u <= L``; the first kept event must straddle,
    ``U <= L + 1 <= u``;
 4. from then on each event must start at most one after the book's id (``U <= id + 1``);
@@ -119,8 +120,12 @@ class BinanceBook:
         self._apply(ev)
 
     def on_snapshot(self, snap: Snapshot) -> bool:
-        """Sync from a snapshot and the buffered events; False if the snapshot is too old."""
-        if self.buffer and snap.last_id < self.buffer[0].first_id:
+        """Sync from a snapshot and the buffered events; False if it cannot be used yet: no
+        event buffered (the stream may start after the snapshot, which would look like a
+        gap), or the snapshot older than the first buffered event. Fetch again."""
+        # Binance's text refetches when L < U; L = U - 1 joins up exactly (nothing missing),
+        # so the test is L + 1 < U, and the straddle check below still guarantees continuity
+        if not self.buffer or snap.last_id + 1 < self.buffer[0].first_id:
             return False
         self.book.clear()
         for side, levels in ((Side.BID, snap.bids), (Side.ASK, snap.asks)):
