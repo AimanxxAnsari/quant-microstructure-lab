@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs
+.PHONY: install hooks test lint typecheck record quality signs ofi
 
 install:
 	uv sync --all-groups
@@ -23,3 +23,6 @@ quality:
 
 signs:
 	uv run python -m quant_micro.studies.signs_study
+
+ofi:
+	uv run python -m quant_micro.studies.ofi_study

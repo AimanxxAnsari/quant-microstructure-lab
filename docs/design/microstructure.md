@@ -20,3 +20,14 @@
   errors at each horizon).
 - Checks: a synthetic ITCH day (true signs, the quote before each trade), the rules on known
   cases, spreads with known answers. ADR-0007.
+
+## Order-flow imbalance (`ofi.py`)
+- `contributions(quotes)`: e_n for each top-of-book change (Cont, Kukanov and Stoikov), zero
+  where a side is or was empty.
+- `intervals(tape, dt)`: per interval of market hours, OFI, trade imbalance (true signs, hidden
+  trades left out), mid change in ticks between the quotes prevailing at the edges, and mean
+  depth.
+- `ols`, `window_fits`: least squares with classical standard errors, one fit per window with
+  its mean depth.
+- Checks: e_n for each kind of change worked by hand; interval sums and mid changes on a
+  handmade tape; least squares on known data. ADR-0008.
