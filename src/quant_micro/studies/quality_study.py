@@ -54,6 +54,7 @@ def run_all(data: Path) -> dict[str, Any]:
         out["venues"][venue] = {
             "first": _utc(cov.first_ns), "last": _utc(cov.last_ns), "hours": hours,
             "messages": dict(cov.by_channel), "silences": Q.silences_by_cause(cov, evs, venue),
+            "clock_steps_back": cov.clock_steps_back, "max_step_back_ms": cov.max_step_back_ms,
             "delays": _delays(rep.delays),
             "trades": {"seen": rep.trades.trades, "missing": rep.trades.missing,
                        "missing_across_breaks": rep.trades.missing_across_breaks,
@@ -62,8 +63,9 @@ def run_all(data: Path) -> dict[str, Any]:
             "delay_hist": rep.delays.counts.tolist(),
         }  # fmt: skip
         if venue == "kraken":
-            out["venues"][venue] |= {"verified": rep.verified, "mismatched": rep.mismatched,
-                                     "snapshots": rep.snapshots}  # fmt: skip
+            out["venues"][venue] |= {
+                "verified": rep.verified, "mismatched": rep.mismatched,
+                "unverified": rep.unverified, "snapshots": rep.snapshots}  # fmt: skip
         else:
             out["venues"][venue] |= {"applied": rep.applied, "gaps": rep.gaps,
                                      "syncs": rep.syncs, "sessions": rep.sessions}  # fmt: skip

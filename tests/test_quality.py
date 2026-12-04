@@ -107,3 +107,45 @@ def test_implausible_clock_readings_are_ignored() -> None:
            {"ns": 2, "kind": "clock", "offset_ms": 6000.0}]  # fmt: skip
     clock = Q.Clock.from_events(evs)
     assert clock.offsets == [30.0] and clock.at(5) == 30.0
+
+
+def _crc_after(levels: list[tuple[str, str]]) -> int:
+    """Kraken's checksum of the example book after adding these bids."""
+    from decimal import Decimal
+
+    from quant_micro.book import Side
+    from quant_micro.kraken import checksum
+    from tests.test_kraken import _synced
+
+    kb = _synced()
+    for p, q in levels:
+        kb.book.apply(Side.BID, Decimal(p), Decimal(q))
+    return checksum(kb.book)
+
+
+def test_replay_keeps_arrival_order_when_the_clock_steps_back(tmp_path: Path) -> None:
+    # two bids added in turn; the wall clock steps back 50 ms between them (issue #5)
+    a, b = ("45283.6", "0.50000000"), ("45283.7", "0.25000000")
+    sink = ParquetSink(tmp_path, 3600)
+    sink.add("kraken", "book", EXAMPLE, T0)
+    sink.add("kraken", "book", _update([a], [], _crc_after([a])), T0 + S)
+    sink.add("kraken", "book", _update([b], [], _crc_after([a, b])), T0 + S - S // 20)
+    sink.flush()
+    rep = Q.kraken_quality(tmp_path)
+    assert (rep.verified, rep.mismatched) == (3, 0)  # sorted by time, b came first and failed
+    assert rep.coverage.clock_steps_back == 1
+    assert rep.coverage.max_step_back_ms == pytest.approx(50.0)
+    assert (rep.coverage.first_ns, rep.coverage.last_ns) == (T0, T0 + S)
+
+
+def test_updates_after_a_mismatch_wait_for_the_next_snapshot(tmp_path: Path) -> None:
+    crc = json.loads(EXAMPLE)["data"][0]["checksum"]
+    sink = ParquetSink(tmp_path, 3600)
+    sink.add("kraken", "book", EXAMPLE, T0)
+    sink.add("kraken", "book", _update([], [], crc + 1), T0 + S)  # mismatch
+    sink.add("kraken", "book", _update([], [], crc), T0 + 2 * S)  # before the resnapshot
+    sink.add("kraken", "book", EXAMPLE, T0 + 3 * S)
+    sink.add("kraken", "book", _update([], [], crc), T0 + 4 * S)
+    sink.flush()
+    rep = Q.kraken_quality(tmp_path)
+    assert (rep.verified, rep.mismatched, rep.unverified) == (3, 1, 1)
