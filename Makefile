@@ -19,7 +19,7 @@ record:
 	uv run python -m quant_micro.recorder
 
 quality:
-	uv run python -m quant_micro.studies.quality_study
+	uv run python -m quant_micro.studies.quality_study $(if $(UNTIL),--until $(UNTIL))
 
 signs:
 	uv run python -m quant_micro.studies.signs_study

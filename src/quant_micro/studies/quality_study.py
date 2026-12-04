@@ -1,18 +1,20 @@
 """Data quality of the live recording (H1.6):
 
-    uv run python -m quant_micro.studies.quality_study [data/raw]   (or make quality)
+    uv run python -m quant_micro.studies.quality_study [--data data/raw] [--until 2026-12-04T18:00]
+    (or make quality, optionally with UNTIL=...)
 
 Reads the recorder's raw files and event log, checks everything again offline
 (``quality.py``), and writes reports/quality.json, a chart and the README's QUALITY block. The
 data are the reader's own recording (never committed), so the numbers state their window and
-change with each recording.
+change with each recording. ``--until`` (UTC) fixes the end of the window, so a published
+result does not move while the recorder keeps running.
 """
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,14 @@ def _delays(d: Q.Delays) -> dict[str, Any]:
             **{f"p{int(100 * q)}": d.quantile(q) for q in (0.01, 0.5, 0.9, 0.99)}}  # fmt: skip
 
 
+def _parse_utc(text: str | None) -> int | None:
+    """'2026-12-04T18:00' (UTC) as ns since the epoch."""
+    if text is None:
+        return None
+    t = dt.datetime.fromisoformat(text).replace(tzinfo=dt.UTC)
+    return int(t.timestamp()) * 1_000_000_000
+
+
 def _other(venue: str) -> str:
     return next(v for v in VENUES if v != venue)
 
@@ -48,15 +58,17 @@ def _pct(part: int, whole: int) -> str:
     return f"{x:.0f}%" if x in (0, 100) else f"{min(max(x, 0.1), 99.9):.1f}%"
 
 
-def run_all(data: Path) -> dict[str, Any]:
-    evs = Q.events(data)
+def run_all(data: Path, until: str | None = None) -> dict[str, Any]:
+    until_ns = _parse_utc(until)
+    evs = Q.events(data, until_ns)
     clock = Q.Clock.from_events(evs)
     reps: dict[str, Any] = {
-        "kraken": Q.kraken_quality(data, clock, connects=Q.connects(evs, "kraken")),
-        "binance": Q.binance_quality(data, Q.connects(evs, "binance"), clock),
-    }
+        "kraken": Q.kraken_quality(data, clock, connects=Q.connects(evs, "kraken"),
+                                   until_ns=until_ns),
+        "binance": Q.binance_quality(data, Q.connects(evs, "binance"), clock, until_ns),
+    }  # fmt: skip
     out: dict[str, Any] = {"events": Q.event_summary(evs), "clock_offsets_ms": clock.offsets,
-                           "venues": {}}  # fmt: skip
+                           "until": until, "venues": {}}  # fmt: skip
     for venue, rep in reps.items():
         cov = rep.coverage
         hours = 0.0 if cov.first_ns is None else (cov.last_ns - cov.first_ns) / 3.6e12
@@ -114,7 +126,7 @@ def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
         ax2.plot(edges[1:], 100 * cdf, color=t.series[i], lw=1.5, label=v.capitalize())
     ax2.set_xscale("symlog", linthresh=10)
     ax2.set_xlim(-100, 10_000)
-    ax2.set_xlabel("delay: local receive time minus exchange time (ms)")
+    ax2.set_xlabel("delay: local receive time minus exchange time (ms; linear within +-10)")
     ax2.set_ylabel("share of messages at or below (%)")
     corrected = sum(r["delays"]["corrected"] for r in res["venues"].values())
     note = ("corrected by the logged clock offset" if corrected
@@ -127,6 +139,37 @@ def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
 
 def _ms(x: float | None) -> str:
     return "n/a" if x is None else f"{x:,.0f}"
+
+
+def _negative_share(hist: list[int]) -> float:
+    """Share of delays below zero: bin i holds [edge i-1, edge i), bin 0 everything below."""
+    h = np.asarray(hist, dtype=float)
+    zero = int(np.searchsorted(Q.DELAY_EDGES_MS, 0.0))
+    total = float(h.sum())
+    return float(h[: zero + 1].sum()) / total if total else 0.0
+
+
+def _notes(res: dict[str, Any]) -> str:
+    k, b = res["venues"]["kraken"], res["venues"]["binance"]
+    neg = {n: 100 * _negative_share(v["delay_hist"]) for n, v in (("Kraken", k), ("Binance", b))}
+    shared = [s for s in k["silences"] if s["cause"] == "both venues"]
+    longest = max((s["seconds"] for s in shared), default=0.0) / 3600
+    steps = k["clock_steps_back"] + b["clock_steps_back"]
+    biggest = max(k["max_step_back_ms"], b["max_step_back_ms"])
+    out = [f"- {neg['Kraken']:.1f}% of Kraken and {neg['Binance']:.1f}% of Binance messages "
+           "show a negative delay after correction. Nothing arrives before it is sent, so "
+           "these measure what the correction leaves: one NTP reading every 10 minutes, "
+           "and readings that jitter by tens of ms. Delays below a few tens of ms are at "
+           "the limit of what this clock can resolve."]  # fmt: skip
+    if shared:
+        out.append(f"- {len(shared)} silences hit both venues at once (a local network or "
+                   f"machine cause, not the exchanges); the longest lasted {longest:.1f} "
+                   "hours, with DNS lookups failing in the event log.")  # fmt: skip
+    if steps:
+        out.append(f"- The wall clock stepped backwards {steps} times (by up to "
+                   f"{biggest:.0f} ms) as it synced. The replay keeps the order messages "
+                   "arrived in, so this affects only delays, not the books.")  # fmt: skip
+    return "\n".join(out)
 
 
 def readme_block(res: dict[str, Any]) -> str:
@@ -165,11 +208,12 @@ def readme_block(res: dict[str, Any]) -> str:
              f"{max(offsets):+.0f} ms ({len(offsets)} readings)." if offsets
              else "No clock offsets were logged, so delays are uncorrected.")  # fmt: skip
     fig = plotting.picture_md("reports/figures/quality.png", "Recording quality")
+    cmd = "uv run python -m quant_micro.studies.quality_study" + (
+        f" --until {res['until']}" if res.get("until") else "")  # fmt: skip
     return f"""
-Generated by `uv run python -m quant_micro.studies.quality_study` from a recording made with
-`make record` (data window below; the raw data are not committed, and the numbers change with
-each recording). Everything is checked again offline from the raw messages, not taken from the
-recorder's own verdicts.
+Generated by `{cmd}` from a recording made with `make record` (data window below, in UTC; the
+raw data are not committed, and the numbers change with each recording). Everything is
+checked again offline from the raw messages, not taken from the recorder's own verdicts.
 
 {fig}
 
@@ -182,11 +226,13 @@ the recorder's logged NTP clock offset; delays before the first reading are unco
 {clock}
 
 {delay}
+
+{_notes(res)}
 """
 
 
-def run(repo: Path, data: Path) -> dict[str, Any]:
-    res = run_all(data)
+def run(repo: Path, data: Path, until: str | None = None) -> dict[str, Any]:
+    res = run_all(data, until)
     plotting.save_light_dark(
         lambda t: _figure(res, t), repo / "reports" / "figures" / "quality.png"
     )
@@ -200,4 +246,8 @@ def run(repo: Path, data: Path) -> dict[str, Any]:
 
 if __name__ == "__main__":
     repo = Path(__file__).resolve().parents[3]
-    run(repo, Path(sys.argv[1]) if len(sys.argv) > 1 else repo / "data" / "raw")
+    ap = argparse.ArgumentParser(description="Data quality of the live recording")
+    ap.add_argument("--data", type=Path, default=repo / "data" / "raw")
+    ap.add_argument("--until", help="end of the window, UTC, e.g. 2026-12-04T18:00")
+    args = ap.parse_args()
+    run(repo, args.data, args.until)
