@@ -41,9 +41,11 @@ def raw_files(root: Path, venue: str) -> list[Path]:
 
 
 def rows(root: Path, venue: str) -> Iterator[tuple[int, str, str]]:
-    """(recv_ns, channel, payload) for a venue, in receive order across files."""
+    """(recv_ns, channel, payload) for a venue, in the order the rows were written, which is
+    the order they arrived. Never sorted by recv_ns: that is wall-clock time, which can step
+    backwards when the clock syncs, and sorting would reorder book updates (issue #5)."""
     for path in raw_files(root, venue):
-        t = pq.read_table(path, columns=["recv_ns", "channel", "payload"]).sort_by("recv_ns")
+        t = pq.read_table(path, columns=["recv_ns", "channel", "payload"])
         yield from zip(t["recv_ns"].to_pylist(), t["channel"].to_pylist(),
                        t["payload"].to_pylist(), strict=True)  # fmt: skip
 
@@ -61,14 +63,19 @@ class Coverage:
     first_ns: int | None = None
     last_ns: int | None = None
     by_channel: Counter[str] = field(default_factory=Counter)
+    clock_steps_back: int = 0  # rows whose wall-clock receive time is earlier than the last
+    max_step_back_ms: float = 0.0
     per_minute: Counter[int] = field(default_factory=Counter)  # minute index -> messages
     silences: list[tuple[int, int]] = field(default_factory=list)  # (start ns, end ns)
 
     def add(self, ns: int, channel: str) -> None:
         if self.last_ns is not None and ns - self.last_ns > self.silence_seconds * 1e9:
             self.silences.append((self.last_ns, ns))
-        self.first_ns = ns if self.first_ns is None else self.first_ns
-        self.last_ns = ns
+        if self.last_ns is not None and ns < self.last_ns:
+            self.clock_steps_back += 1
+            self.max_step_back_ms = max(self.max_step_back_ms, (self.last_ns - ns) / 1e6)
+        self.first_ns = ns if self.first_ns is None else min(self.first_ns, ns)
+        self.last_ns = ns if self.last_ns is None else max(self.last_ns, ns)
         self.by_channel["snapshot" if channel.startswith("snapshot") else channel] += 1
         self.per_minute[ns // 60_000_000_000] += 1
 
@@ -162,6 +169,7 @@ class KrakenReport:
     trades: TradeIds = field(default_factory=TradeIds)
     verified: int = 0
     mismatched: int = 0
+    unverified: int = 0  # updates between a mismatch and the next snapshot
     snapshots: int = 0
 
 
@@ -180,6 +188,9 @@ def kraken_quality(root: Path, clock: Clock | None = None, depth: int = 25) -> K
                 rep.snapshots += 1
                 broke.add(msg.symbol)  # a snapshot means a (re)subscription
             book = books.setdefault(msg.symbol, kraken.KrakenBook(msg.symbol, depth))
+            if msg.kind == "update" and not book.synced:
+                rep.unverified += 1  # the recorder resubscribed; wait for its snapshot
+                continue
             try:
                 book.on_message(msg)
                 rep.verified += 1
