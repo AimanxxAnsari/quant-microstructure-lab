@@ -31,3 +31,15 @@
   its mean depth.
 - Checks: e_n for each kind of change worked by hand; interval sums and mid changes on a
   handmade tape; least squares on known data. ADR-0008.
+
+## Microprice (`microprice.py`)
+- `states(tape)`: each two-sided top-of-book change in market hours, with mid and spread in
+  ticks and imbalance I = Qb / (Qb + Qa).
+- `fit_transitions` / `fit`: counts of (state, mid move, next state), symmetrised, give Q, T
+  and R; G1 = (1 - Q)^-1 R K, B = (1 - Q)^-1 T, g* = sum of B^k G1 until the terms fall below
+  1e-12. Spreads above `n_spread` ticks and moves above one tick are dropped (share kept is
+  reported). Raises if a state is never visited or the sum does not converge.
+- `future_mid`, `next_change`, `r2`: the targets and the score (share of the realised mid
+  change's mean square explained; the mid itself scores 0).
+- Checks: two hand-built chains with answers worked by hand; moves that ignore the state give
+  g* near 0 and g*(S, 1 - I) = -g*(S, I); a chain that never mixes is refused. ADR-0009.
