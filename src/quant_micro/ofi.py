@@ -1,0 +1,115 @@
+"""Order-flow imbalance (Cont, Kukanov and Stoikov 2014).
+
+Each change n of the best quotes (bid price and size, ask price and size) contributes
+
+    e_n =   1{Pb_n >= Pb_n-1} qb_n - 1{Pb_n <= Pb_n-1} qb_n-1
+          - 1{Pa_n <= Pa_n-1} qa_n + 1{Pa_n >= Pa_n-1} qa_n-1,
+
+so a growing bid queue or a rising bid adds, a growing ask queue or a falling ask subtracts.
+OFI over an interval is the sum of e_n, and the mid-price change in ticks over the same
+interval is close to linear in it, ``dP = beta OFI + noise``, with beta falling with the depth
+at the best quotes (roughly 1 / depth).
+
+Trade imbalance (signed traded shares, true signs) over the same intervals is the comparison:
+the paper finds OFI explains price changes much better.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from quant_micro.errors import InvalidParameterError
+from quant_micro.tape import TapeData
+
+TICK = 100  # $0.01 in Price(4) units
+Array = np.ndarray
+
+
+def contributions(quotes: dict[str, Array]) -> Array:
+    """e_n for each quote change n >= 1 (the first quote has no predecessor: 0)."""
+    pb, qb = quotes["bid"].astype(float), quotes["bid_size"].astype(float)
+    pa, qa = quotes["ask"].astype(float), quotes["ask_size"].astype(float)
+    e = np.zeros(pb.size)
+    e[1:] = ((pb[1:] >= pb[:-1]) * qb[1:] - (pb[1:] <= pb[:-1]) * qb[:-1]
+             - (pa[1:] <= pa[:-1]) * qa[1:] + (pa[1:] >= pa[:-1]) * qa[:-1])  # fmt: skip
+    # a side that was or becomes empty (price 0) carries no meaningful queue
+    e[1:] = np.where((pb[1:] > 0) & (pb[:-1] > 0) & (pa[1:] > 0) & (pa[:-1] > 0), e[1:], 0.0)
+    return e
+
+
+@dataclass(frozen=True)
+class Intervals:
+    end_ns: Array  # interval end times
+    ofi: Array  # shares
+    trade_imbalance: Array  # signed traded shares (true signs)
+    dmid_ticks: Array  # mid change over the interval, ticks (NaN if undefined)
+    depth: Array  # mean of (bid size + ask size) / 2 over the quote changes in the interval
+
+
+def intervals(tape: TapeData, dt_ns: int) -> Intervals:
+    """OFI, trade imbalance and mid change on a grid of ``dt_ns`` over market hours."""
+    if dt_ns <= 0:
+        raise InvalidParameterError("dt must be positive")
+    edges = np.arange(tape.open_ns, tape.close_ns + 1, dt_ns)
+    q, t = tape.quotes, tape.trades
+    e = contributions(q)
+    k = np.searchsorted(edges, q["ts"], side="left") - 1  # quote in (edge k, edge k + 1]
+    n = edges.size - 1
+    ok = (k >= 0) & (k < n)
+    ofi = np.bincount(k[ok], weights=e[ok], minlength=n)
+    depth_sum = np.bincount(k[ok], weights=((q["bid_size"] + q["ask_size"]) / 2)[ok], minlength=n)
+    depth_n = np.bincount(k[ok], minlength=n)
+    kt = np.searchsorted(edges, t["ts"], side="left") - 1
+    okt = (kt >= 0) & (kt < n) & (t["sign"] != 0)
+    ti = np.bincount(kt[okt], weights=(t["sign"] * t["shares"])[okt].astype(float), minlength=n)
+    # mid prevailing at each edge: the last quote at or before it
+    i = np.searchsorted(q["ts"], edges, side="right") - 1
+    bid = np.where(i >= 0, q["bid"][np.maximum(i, 0)], 0).astype(float)
+    ask = np.where(i >= 0, q["ask"][np.maximum(i, 0)], 0).astype(float)
+    mid = np.where((bid > 0) & (ask > 0), (bid + ask) / 2, np.nan)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        depth = depth_sum / depth_n
+    return Intervals(edges[1:], ofi, ti, np.diff(mid) / TICK, depth)
+
+
+@dataclass(frozen=True)
+class Fit:
+    beta: float
+    beta_se: float
+    alpha: float
+    r2: float
+    n: int
+
+
+def ols(x: Array, y: Array) -> Fit:
+    """y = alpha + beta x by least squares, on the finite pairs; classical standard error."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    xs, ys = x[ok], y[ok]
+    if xs.size < 3 or np.ptp(xs) == 0:
+        raise InvalidParameterError("need 3 or more points with varying x")
+    xm, ym = xs.mean(), ys.mean()
+    sxx = np.sum((xs - xm) ** 2)
+    beta = float(np.sum((xs - xm) * (ys - ym)) / sxx)
+    alpha = float(ym - beta * xm)
+    resid = ys - alpha - beta * xs
+    sst = np.sum((ys - ym) ** 2)
+    r2 = float(1 - np.sum(resid**2) / sst) if sst > 0 else float("nan")
+    se = float(np.sqrt(np.sum(resid**2) / (xs.size - 2) / sxx))
+    return Fit(beta, se, alpha, r2, int(xs.size))
+
+
+def window_fits(iv: Intervals, open_ns: int, window_ns: int,
+                regressor: str = "ofi") -> list[tuple[Fit, float]]:  # fmt: skip
+    """One fit per window (e.g. 30 minutes), with the window's mean depth."""
+    x = getattr(iv, regressor)
+    w = (iv.end_ns - 1 - open_ns) // window_ns
+    out = []
+    for j in np.unique(w):
+        sel = w == j
+        try:
+            out.append((ols(x[sel], iv.dmid_ticks[sel]), float(np.nanmean(iv.depth[sel]))))
+        except InvalidParameterError:
+            continue
+    return out
