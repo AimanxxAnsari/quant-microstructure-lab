@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from quant_micro import binance, kraken
@@ -40,21 +41,27 @@ def raw_files(root: Path, venue: str) -> list[Path]:
                   key=lambda p: (p.parent.parent.name, p.parent.name, p.name))  # fmt: skip
 
 
-def rows(root: Path, venue: str) -> Iterator[tuple[int, str, str]]:
+def rows(root: Path, venue: str, until_ns: int | None = None) -> Iterator[tuple[int, str, str]]:
     """(recv_ns, channel, payload) for a venue, in the order the rows were written, which is
     the order they arrived. Never sorted by recv_ns: that is wall-clock time, which can step
-    backwards when the clock syncs, and sorting would reorder book updates (issue #5)."""
+    backwards when the clock syncs, and sorting would reorder book updates (issue #5).
+    ``until_ns``: only rows received before it, so a study covers a fixed window."""
     for path in raw_files(root, venue):
         t = pq.read_table(path, columns=["recv_ns", "channel", "payload"])
+        if until_ns is not None:
+            if t.num_rows and t["recv_ns"][0].as_py() >= until_ns:
+                return  # files are in time order
+            t = t.filter(pc.less(t["recv_ns"], until_ns))
         yield from zip(t["recv_ns"].to_pylist(), t["channel"].to_pylist(),
                        t["payload"].to_pylist(), strict=True)  # fmt: skip
 
 
-def events(root: Path) -> list[dict[str, Any]]:
+def events(root: Path, until_ns: int | None = None) -> list[dict[str, Any]]:
     out = []
     for path in sorted(root.glob("events-*.jsonl")):
         out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    return sorted(out, key=lambda e: e["ns"])
+    return sorted((e for e in out if until_ns is None or e["ns"] < until_ns),
+                  key=lambda e: e["ns"])  # fmt: skip
 
 
 @dataclass
@@ -174,7 +181,8 @@ class KrakenReport:
 
 
 def kraken_quality(root: Path, clock: Clock | None = None, depth: int = 25,
-                   connects: list[int] | None = None) -> KrakenReport:  # fmt: skip
+                   connects: list[int] | None = None,
+                   until_ns: int | None = None) -> KrakenReport:  # fmt: skip
     """``connects``: receive-time ns of each recorder connect to Kraken (event log); every
     symbol's next trade after one may skip ids across the break (issue #7)."""
     clock = clock or Clock()
@@ -182,7 +190,7 @@ def kraken_quality(root: Path, clock: Clock | None = None, depth: int = 25,
     books: dict[str, kraken.KrakenBook] = {}
     broke: set[str] = set()  # symbols whose next trade follows a reconnect
     starts, next_start = sorted(connects or []), 0  # with connects, breaks come only from them
-    for ns, channel, payload in rows(root, "kraken"):
+    for ns, channel, payload in rows(root, "kraken", until_ns):
         while next_start < len(starts) and ns >= starts[next_start]:
             broke |= set(rep.trades.last)
             next_start += 1
@@ -227,7 +235,8 @@ class BinanceReport:
     sessions: int = 0
 
 
-def binance_quality(root: Path, connects: list[int], clock: Clock | None = None) -> BinanceReport:
+def binance_quality(root: Path, connects: list[int], clock: Clock | None = None,
+                    until_ns: int | None = None) -> BinanceReport:  # fmt: skip
     """``connects``: receive-time ns of each recorder connect to Binance (from the event log);
     the replay starts a fresh book at each one, as the recorder did."""
     clock = clock or Clock()
@@ -236,7 +245,7 @@ def binance_quality(root: Path, connects: list[int], clock: Clock | None = None)
     books: dict[str, binance.BinanceBook] = {}
     broke: set[str] = set()
     next_start = 0
-    for ns, channel, payload in rows(root, "binance"):
+    for ns, channel, payload in rows(root, "binance", until_ns):
         while next_start < len(starts) and ns >= starts[next_start]:
             # new session: fresh books; each symbol's next trade id may jump over the break
             books, broke = {}, set(rep.trades.last)

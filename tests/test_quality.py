@@ -172,3 +172,13 @@ def test_a_silence_on_both_venues_is_local() -> None:
     other = [(105 * S, 290 * S)]  # the other venue was quiet for most of the second silence
     causes = [x["cause"] for x in Q.silences_by_cause(cov, evs, "kraken", other)]
     assert causes == ["unexplained", "both venues"]
+
+
+def test_a_cutoff_fixes_the_window(tmp_path: Path) -> None:
+    _recording(tmp_path)
+    rep = Q.kraken_quality(tmp_path, until_ns=T0 + 2 * S)  # snapshot and one update
+    assert (rep.verified, rep.mismatched, rep.coverage.last_ns) == (2, 0, T0 + S)
+    log = tmp_path / "events-x.jsonl"
+    log.write_text("".join(json.dumps({"ns": n, "venue": "kraken", "kind": "connect"}) + "\n"
+                           for n in (T0, T0 + 5 * S)))  # fmt: skip
+    assert [e["ns"] for e in Q.events(tmp_path, T0 + S)] == [T0]
