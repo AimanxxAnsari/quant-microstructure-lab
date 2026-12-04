@@ -100,3 +100,10 @@ def test_event_summary_and_restart_cause(tmp_path: Path) -> None:
     summary = Q.event_summary(Q.events(tmp_path))
     assert summary["checks"] == 1 and summary["levels_compared"] == 100
     assert summary["runs"] == 1 and len(summary["disconnects"]) == 1
+
+
+def test_implausible_clock_readings_are_ignored() -> None:
+    evs = [{"ns": 1, "kind": "clock", "offset_ms": 30.0},
+           {"ns": 2, "kind": "clock", "offset_ms": 6000.0}]  # fmt: skip
+    clock = Q.Clock.from_events(evs)
+    assert clock.offsets == [30.0] and clock.at(5) == 30.0

@@ -182,3 +182,16 @@ def test_sink_flushes_per_venue_and_reads_back_in_order(tmp_path: Path) -> None:
     assert sink.written[0].parent.name == "00"  # hour folder
     with pytest.raises(ValueError):
         ParquetSink(tmp_path, 0)
+
+
+def test_sntp_parsing_takes_only_the_offset_line() -> None:
+    from quant_micro.recorder import parse_sntp
+
+    assert parse_sntp("+0.092807 +/- 0.011651 time.apple.com 17.253.28.45\n") == pytest.approx(
+        92.807
+    )
+    assert parse_sntp("-0.014043 +/- 0.003 host addr") == pytest.approx(-14.043)
+    # failures carry numbers that are not offsets (issue #3: these were logged as 6000 ms)
+    assert parse_sntp("sntp: Exchange failed: Timeout after 6 s\n") is None
+    assert parse_sntp("sntp: Exchange failed: DNS lookup failure") is None
+    assert parse_sntp("") is None

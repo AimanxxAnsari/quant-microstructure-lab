@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import time
 import urllib.request
 from collections.abc import Awaitable, Callable, Coroutine
@@ -64,11 +65,19 @@ async def sntp_offset_ms() -> float | None:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
     except (OSError, TimeoutError):
         return None
-    for token in out.decode(errors="replace").split():
-        try:
-            return float(token) * 1000.0
-        except ValueError:
-            continue
+    return parse_sntp(out.decode(errors="replace"))
+
+
+_SNTP_OFFSET = re.compile(r"^([+-]\d+\.\d+) \+/- ")
+
+
+def parse_sntp(text: str) -> float | None:
+    """The offset in ms from sntp's result line (``+0.025517 +/- 0.005371 host addr``); None
+    for anything else, such as an error message that happens to contain a number."""
+    for line in text.splitlines():
+        m = _SNTP_OFFSET.match(line.strip())
+        if m:
+            return float(m.group(1)) * 1000.0
     return None
 
 
