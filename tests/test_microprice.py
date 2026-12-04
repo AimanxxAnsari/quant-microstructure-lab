@@ -1,0 +1,62 @@
+"""Microprice: hand-built chains with answers worked by hand, symmetry, a chain whose moves
+ignore the state (g = 0), a chain that never mixes (refused), and the helpers on a small
+series."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from quant_micro import microprice as mp
+from quant_micro.errors import DataInputError
+
+
+def _fit(rows: list[tuple[int, int, float, int, int]], n_imb: int = 2) -> mp.Fit:
+    a = np.array(rows, dtype=float)
+    return mp.fit_transitions(a[:, 0].astype(int), a[:, 1].astype(int), a[:, 2],
+                              a[:, 3].astype(int), a[:, 4].astype(int), n_imb, 1)  # fmt: skip
+
+
+def test_a_heavy_bid_moves_the_mid_up() -> None:
+    # bucket 1 (bid queue heavier): the mid always ticks up, then the book is equally likely
+    # to be heavy on either side. Symmetrised, bucket 0 ticks down. By hand: G1 = (-1, +1),
+    # B = [[.5, .5], [.5, .5]], B G1 = 0, so g* = (-1, +1).
+    f = _fit([(1, 1, 1.0, 1, 1), (1, 1, 1.0, 1, 0)])
+    assert f.g[0] == pytest.approx([-1.0, 1.0]) and f.g1[0] == pytest.approx([-1.0, 1.0])
+
+
+def test_waiting_without_a_move_does_not_change_the_answer() -> None:
+    # as above, but half the time the book changes without the mid moving (stays in bucket 1):
+    # G1(1) = 0.5 / (1 - 0.5) * 1 = 1
+    f = _fit([(1, 1, 0.0, 1, 1), (1, 1, 0.0, 1, 1), (1, 1, 1.0, 1, 1), (1, 1, 1.0, 1, 0)])
+    assert f.g[0] == pytest.approx([-1.0, 1.0])
+
+
+def test_moves_that_ignore_the_state_give_zero_and_the_answer_is_antisymmetric() -> None:
+    rng = np.random.default_rng(7)
+    n = 20_000
+    s = rng.integers(1, 3, n)
+    b = rng.integers(0, 4, n)
+    d = rng.choice([-1.0, -0.5, 0.0, 0.5, 1.0], n)
+    f = mp.fit_transitions(s, b, d, rng.integers(1, 3, n), rng.integers(0, 4, n), 4, 2)
+    assert np.max(np.abs(f.g)) < 0.05
+    assert f.g == pytest.approx(-f.g[:, ::-1], abs=1e-12)  # g(S, 1 - I) = -g(S, I)
+
+
+def test_a_chain_that_never_mixes_is_refused() -> None:
+    # bucket 1 always ticks up and stays in bucket 1: the expected total move is unbounded
+    with pytest.raises(DataInputError):
+        _fit([(1, 1, 1.0, 1, 1)])
+    with pytest.raises(DataInputError):  # nothing inside the state space
+        _fit([(3, 1, 1.0, 1, 1)])
+
+
+def test_helpers() -> None:
+    st = mp.States(np.array([0, 10, 20, 30]), np.array([100.0, 100.0, 100.5, 100.5]),
+                   np.array([1, 1, 2, 1]), np.array([0.1, 0.95, 0.5, 1.0]))  # fmt: skip
+    assert mp.bucket(st.imbalance, 10).tolist() == [1, 9, 5, 9]
+    assert mp.next_change(st)[:2].tolist() == [0.5, 0.5] and np.isnan(mp.next_change(st)[2])
+    fut = mp.future_mid(st, 15)
+    assert fut[:2].tolist() == [100.0, 100.5] and np.isnan(fut[3])
+    assert mp.r2(np.zeros(3), np.array([1.0, -1.0, 0.5])) == 0.0
+    assert mp.r2(np.array([1.0, -1.0]), np.array([1.0, -1.0])) == 1.0
