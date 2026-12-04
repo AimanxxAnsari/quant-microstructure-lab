@@ -38,12 +38,22 @@ def _delays(d: Q.Delays) -> dict[str, Any]:
             **{f"p{int(100 * q)}": d.quantile(q) for q in (0.01, 0.5, 0.9, 0.99)}}  # fmt: skip
 
 
+def _other(venue: str) -> str:
+    return next(v for v in VENUES if v != venue)
+
+
+def _pct(part: int, whole: int) -> str:
+    """A share that never rounds up to 100% or down to 0% unless it is exactly that."""
+    x = 100 * part / max(whole, 1)
+    return f"{x:.0f}%" if x in (0, 100) else f"{min(max(x, 0.1), 99.9):.1f}%"
+
+
 def run_all(data: Path) -> dict[str, Any]:
     evs = Q.events(data)
     clock = Q.Clock.from_events(evs)
     reps: dict[str, Any] = {
-        "kraken": Q.kraken_quality(data, clock),
-        "binance": Q.binance_quality(data, Q.binance_connects(evs), clock),
+        "kraken": Q.kraken_quality(data, clock, connects=Q.connects(evs, "kraken")),
+        "binance": Q.binance_quality(data, Q.connects(evs, "binance"), clock),
     }
     out: dict[str, Any] = {"events": Q.event_summary(evs), "clock_offsets_ms": clock.offsets,
                            "venues": {}}  # fmt: skip
@@ -53,7 +63,8 @@ def run_all(data: Path) -> dict[str, Any]:
         minutes, counts = Q.per_minute_series(cov)
         out["venues"][venue] = {
             "first": _utc(cov.first_ns), "last": _utc(cov.last_ns), "hours": hours,
-            "messages": dict(cov.by_channel), "silences": Q.silences_by_cause(cov, evs, venue),
+            "messages": dict(cov.by_channel),
+            "silences": Q.silences_by_cause(cov, evs, venue, reps[_other(venue)].coverage.silences),
             "clock_steps_back": cov.clock_steps_back, "max_step_back_ms": cov.max_step_back_ms,
             "delays": _delays(rep.delays),
             "trades": {"seen": rep.trades.trades, "missing": rep.trades.missing,
@@ -126,9 +137,13 @@ def readme_block(res: dict[str, Any]) -> str:
         for s in v["silences"]:
             causes[s["cause"]] = causes.get(s["cause"], 0) + 1
         total = sum(v["messages"].values())
-        rows.append([name, f"{v['first']} to {v['last']}", f"{v['hours']:.1f}", f"{total:,}",
+        silent = sum(s["seconds"] for s in v["silences"]) / 3600
+        rows.append([name, f"{v['first']} to {v['last']}", f"{v['hours']:.1f}",
+                     f"{silent:.2f} ({_pct(int(silent * 1e6), int(v['hours'] * 1e6))})",
+                     f"{total:,}",
                      ", ".join(f"{n} {c}" for c, n in causes.items()) or "none"])  # fmt: skip
-    cov = md_table(["venue", "window", "hours", "messages", "silences over 5 s"], rows)
+    cov = md_table(["venue", "window", "hours", "hours silent", "messages",
+                    "silences over 5 s, by cause"], rows)  # fmt: skip
     integ = md_table(["check", "result"], [
         ["Kraken book messages re-verified against the checksum",
          f"{k['verified']:,} verified, {k['mismatched']} mismatched"],
@@ -143,7 +158,7 @@ def readme_block(res: dict[str, Any]) -> str:
     ])  # fmt: skip
     delay = md_table(["venue", "1%", "median", "90%", "99%", "corrected for the clock"], [
         [name, *(_ms(v["delays"][p]) for p in ("p1", "p50", "p90", "p99")),
-         f"{100 * v['delays']['corrected'] / max(v['delays']['n'], 1):.0f}%"]
+         _pct(v["delays"]["corrected"], v["delays"]["n"])]
         for name, v in (("Kraken", k), ("Binance", b))])  # fmt: skip
     offsets = res["clock_offsets_ms"]
     clock = (f"The local clock's logged offset ranged from {min(offsets):+.0f} to "

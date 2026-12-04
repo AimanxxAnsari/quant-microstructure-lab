@@ -72,7 +72,7 @@ def test_kraken_reverification_trades_and_silences(tmp_path: Path) -> None:
 def test_binance_replay_finds_the_gap_and_corrects_delays(tmp_path: Path) -> None:
     evs = _recording(tmp_path)
     clock = Q.Clock.from_events(evs)
-    rep = Q.binance_quality(tmp_path, Q.binance_connects(evs), clock)
+    rep = Q.binance_quality(tmp_path, Q.connects(evs, "binance"), clock)
     assert rep.syncs == 1 and rep.gaps == 1 and rep.sessions == 1
     assert rep.trades.trades == 2 and rep.trades.missing == 0
     # each event's raw delay is 50 ms (+ up to 3 s of arrival spacing), plus the 93 ms offset
@@ -149,3 +149,26 @@ def test_updates_after_a_mismatch_wait_for_the_next_snapshot(tmp_path: Path) -> 
     sink.flush()
     rep = Q.kraken_quality(tmp_path)
     assert (rep.verified, rep.mismatched, rep.unverified) == (3, 1, 1)
+
+
+def test_trades_skipped_at_a_reconnect_are_not_missing_in_session(tmp_path: Path) -> None:
+    # the reconnect's first trade arrives before the book snapshot (issue #7)
+    sink = ParquetSink(tmp_path, 3600)
+    sink.add("kraken", "book", EXAMPLE, T0)
+    sink.add("kraken", "trade", _kraken_trade(10), T0 + S)
+    sink.add("kraken", "trade", _kraken_trade(40), T0 + 70 * S)  # reconnected at 69 s
+    sink.add("kraken", "book", EXAMPLE, T0 + 71 * S)
+    sink.add("kraken", "trade", _kraken_trade(42), T0 + 72 * S)  # one missing in session
+    sink.flush()
+    rep = Q.kraken_quality(tmp_path, connects=[T0 + 69 * S])
+    assert (rep.trades.missing_across_breaks, rep.trades.missing) == (29, 1)
+
+
+def test_a_silence_on_both_venues_is_local() -> None:
+    cov = Q.Coverage()
+    for ns in (0, 100 * S, 101 * S, 300 * S):
+        cov.add(ns, "book")
+    evs = [{"ns": 150 * S, "venue": "kraken", "kind": "disconnect"}]
+    other = [(105 * S, 290 * S)]  # the other venue was quiet for most of the second silence
+    causes = [x["cause"] for x in Q.silences_by_cause(cov, evs, "kraken", other)]
+    assert causes == ["unexplained", "both venues"]
