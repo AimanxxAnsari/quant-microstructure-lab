@@ -82,8 +82,11 @@ class Clock:
     offsets: list[float] = field(default_factory=list)
 
     @classmethod
-    def from_events(cls, evs: list[dict[str, Any]]) -> Clock:
-        pts = [(e["ns"], float(e["offset_ms"])) for e in evs if e.get("kind") == "clock"]
+    def from_events(cls, evs: list[dict[str, Any]], max_abs_ms: float = 1000.0) -> Clock:
+        """Logged readings, ignoring any larger than ``max_abs_ms``: no synced clock is a
+        second off, and an early recorder logged 6000 ms when sntp failed (issue #3)."""
+        pts = [(e["ns"], float(e["offset_ms"])) for e in evs if e.get("kind") == "clock"
+               and abs(float(e["offset_ms"])) <= max_abs_ms]  # fmt: skip
         return cls([t for t, _ in pts], [o for _, o in pts])
 
     def at(self, ns: int) -> float | None:
