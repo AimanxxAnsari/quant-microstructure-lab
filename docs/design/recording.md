@@ -36,3 +36,17 @@ until stopped (Ctrl-C) or for H hours.
   Kraken's raw delays negative; delays before the first reading are reported as uncorrected.
 - The recorder also logs `start` and `stop`, so a deliberate restart is not mistaken for a
   dropout. ADR-0006.
+- Rows are replayed in the order they were written, never sorted by receive time: that is the
+  wall clock, which stepped backwards 71 times (by up to 81 ms) in the first long recording,
+  and sorting reordered Kraken updates enough to fail checksums (issue #5).
+- Trade-id breaks come from the logged connects for both venues; a Kraken book snapshot marks
+  a break only when there is no event log (issue #7). All 25 Kraken trade-id gaps in the first
+  long recording fell within 9 s of a reconnect.
+- A silence that overlaps the other venue's silences for more than half its length is labelled
+  "both venues": a local network or machine cause, whatever each socket logged.
+- `--until` (UTC; `make quality UNTIL=...`) fixes the end of the window. Without it, each venue's
+  file list is taken when its replay starts, so a long run on a live recording can cover
+  different windows for the two venues.
+- Sleep: a sleeping Mac freezes the recorder; its sockets die unnoticed and it reconnects in
+  brief wake-ups. The replay then finds gaps, which the recorder had already caught and
+  resynced. Record on mains power with the lid open, or end the window before the sleep.
