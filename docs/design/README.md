@@ -10,7 +10,7 @@ Design docs describe how each component works. Decision records (in
 | Units, timestamps, prices and data rules | [conventions.md](conventions.md) | all |
 | Order books: the L2 book, Kraken's checksum, Binance's snapshot plus diff sync, Nasdaq ITCH 5.0 | [books.md](books.md) | H1 |
 | Recording: raw storage, the event log, verification while recording, data quality | [recording.md](recording.md) | H1 |
-| Microstructure statistics: the tape, trade signs, spreads, order-flow imbalance | [microstructure.md](microstructure.md) | H2 |
+| Microstructure statistics: the tape, trade signs, spreads, order-flow imbalance, microprice | [microstructure.md](microstructure.md) | H2 |
 
 ## Key decisions and trade-offs
 
@@ -24,3 +24,4 @@ Design docs describe how each component works. Decision records (in
 | [0006](../decisions/ADR-0006-recording-quality.md) | Re-check recordings offline from the raw messages; correct delays by NTP clock offsets logged every 10 minutes; log recorder start and stop | Trusting the recorder's own log rejected; raw delays rejected (the test Mac was 93 ms behind) |
 | [0007](../decisions/ADR-0007-true-signs-and-tape.md) | True trade signs from the resting order; a cached ITCH tape ordered by message sequence; spreads per execution | Timestamp-only ordering rejected (nanosecond ties); hidden trades left out (no usable side) |
 | [0008](../decisions/ADR-0008-order-flow-imbalance.md) | Order-flow imbalance from every top-of-book change, fitted per 30-minute window at 1, 10 and 60 s, against trade imbalance and depth | Pooled whole-day fit only rejected (slopes move with depth); classical errors on 13 windows (stated) |
+| [0009](../decisions/ADR-0009-microprice.md) | Stoikov's microprice on event-time states (10 imbalance buckets, 1 and 2 tick spreads), fitted on half a day and scored on the other half against the weighted mid | Clock-time sampling rejected (the paper's chain is in event time); standard errors omitted (overlapping samples) |
