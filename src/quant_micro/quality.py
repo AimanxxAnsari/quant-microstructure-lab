@@ -173,12 +173,19 @@ class KrakenReport:
     snapshots: int = 0
 
 
-def kraken_quality(root: Path, clock: Clock | None = None, depth: int = 25) -> KrakenReport:
+def kraken_quality(root: Path, clock: Clock | None = None, depth: int = 25,
+                   connects: list[int] | None = None) -> KrakenReport:  # fmt: skip
+    """``connects``: receive-time ns of each recorder connect to Kraken (event log); every
+    symbol's next trade after one may skip ids across the break (issue #7)."""
     clock = clock or Clock()
     rep = KrakenReport()
     books: dict[str, kraken.KrakenBook] = {}
     broke: set[str] = set()  # symbols whose next trade follows a reconnect
+    starts, next_start = sorted(connects or []), 0  # with connects, breaks come only from them
     for ns, channel, payload in rows(root, "kraken"):
+        while next_start < len(starts) and ns >= starts[next_start]:
+            broke |= set(rep.trades.last)
+            next_start += 1
         rep.coverage.add(ns, channel)
         if channel == "book":
             msg = kraken.parse(payload)
@@ -186,7 +193,8 @@ def kraken_quality(root: Path, clock: Clock | None = None, depth: int = 25) -> K
                 continue
             if msg.kind == "snapshot":
                 rep.snapshots += 1
-                broke.add(msg.symbol)  # a snapshot means a (re)subscription
+                if connects is None:  # no event log: a snapshot is the best sign of a reconnect
+                    broke.add(msg.symbol)
             book = books.setdefault(msg.symbol, kraken.KrakenBook(msg.symbol, depth))
             if msg.kind == "update" and not book.synced:
                 rep.unverified += 1  # the recorder resubscribed; wait for its snapshot
@@ -266,8 +274,9 @@ def binance_quality(root: Path, connects: list[int], clock: Clock | None = None)
     return rep
 
 
-def binance_connects(evs: list[dict[str, Any]]) -> list[int]:
-    return [e["ns"] for e in evs if e["venue"] == "binance" and e["kind"] == "connect"]
+def connects(evs: list[dict[str, Any]], venue: str) -> list[int]:
+    """Receive-time ns of each connect to ``venue`` logged by the recorder."""
+    return [e["ns"] for e in evs if e["venue"] == venue and e["kind"] == "connect"]
 
 
 def per_minute_series(cov: Coverage) -> tuple[np.ndarray, np.ndarray]:
@@ -297,13 +306,19 @@ def event_summary(evs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def silences_by_cause(cov: Coverage, evs: list[dict[str, Any]],
-                      venue: str) -> list[dict[str, Any]]:  # fmt: skip
-    """Each silence, labelled by what the event log says happened inside it."""
+def silences_by_cause(
+    cov: Coverage, evs: list[dict[str, Any]], venue: str,
+    other: list[tuple[int, int]] | None = None,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Each silence, labelled by what the event log says happened inside it. ``other``: the
+    other venue's silences; when both venues went quiet for most of the same stretch, the
+    cause is local (network or machine), whatever each socket logged."""
     out = []
     for a, b in cov.silences:
         inside = [e["kind"] for e in evs if a <= e["ns"] <= b and e["venue"] in (venue, "recorder")]
+        shared = sum(max(0, min(b, d) - max(a, c)) for c, d in other or [])
         cause = ("restart" if "start" in inside or (not inside and _restart_like(evs, a, b))
+                 else "both venues" if shared > 0.5 * (b - a)
                  else "disconnect" if "disconnect" in inside else "unexplained")  # fmt: skip
         out.append({"start_ns": a, "seconds": (b - a) / 1e9, "cause": cause})
     return out
