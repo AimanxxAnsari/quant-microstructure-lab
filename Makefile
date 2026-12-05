@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility
 
 install:
 	uv sync --all-groups
@@ -32,3 +32,6 @@ microprice:
 
 impact:
 	uv run python -m quant_micro.studies.impact_study
+
+volatility:
+	uv run python -m quant_micro.studies.volatility_study
