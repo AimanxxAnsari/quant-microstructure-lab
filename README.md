@@ -348,6 +348,19 @@ multiples of the median of the buckets between them.
   added to AAPL's late trading.
 <!-- SEASONALITY:END -->
 
+## Data sources and terms
+
+Market data are never committed: recordings and downloads stay in `data/` (git-ignored). Only
+statistics computed from them are published, for non-commercial research.
+
+| Source | Used for | Terms, and how this repo follows them |
+|---|---|---|
+| Nasdaq TotalView-ITCH 5.0 sample day (30 July 2019), published by Nasdaq at emi.nasdaq.com | H1 ITCH parser checks, all H2 statistics | Data copyright Nasdaq, Inc. The file is downloaded by `make itch`, never redistributed; only aggregate statistics and two official closing prices appear here |
+| Kraken public WebSocket API | H1 recorder and data quality | Kraken asks for its permission for non-personal commercial use of public market data; this repo is non-commercial research and publishes only quality statistics |
+| Binance public REST and WebSocket APIs | H1 recorder and data quality | Binance licenses its materials for non-commercial personal use; raw messages are not redistributed, only quality statistics are published |
+
+Not affiliated with or endorsed by Nasdaq, Kraken or Binance.
+
 ## Roadmap
 
 | Part | Topic | Progress |
