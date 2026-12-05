@@ -1,0 +1,297 @@
+"""Nasdaq TotalView-ITCH 5.0: a streaming parser and an order-by-order book.
+
+Files (``MMDDYYYY.NASDAQ_ITCH50.gz``) are a sequence of messages, each preceded by a 2-byte
+big-endian length. Integers are big-endian and unsigned; prices are Price(4) (integer, 4
+implied decimals; kept as integers here, so exact); timestamps are 6-byte nanoseconds since
+midnight (US Eastern). Layouts follow the Nasdaq TotalView-ITCH 5.0 specification; a message of
+a parsed type with the wrong length raises, never guesses.
+
+``scan`` reads the file once, learns each symbol's stock locate from the Stock Directory, and
+passes only the chosen symbols' messages to an ``OrderBook``, which tracks every order (side,
+price, remaining shares) and the displayed size per price level, and checks as it goes:
+
+* every execute, cancel, delete and replace refers to an order on the book;
+* no order goes below zero shares;
+* the displayed book never crosses (best bid >= best ask) during market hours.
+"""
+
+from __future__ import annotations
+
+import gzip
+import heapq
+import struct
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import BinaryIO
+
+from quant_micro.errors import DataInputError
+
+PRICE_SCALE = 10_000  # Price(4)
+CHUNK = 1 << 24
+
+# message type -> total length in bytes (TotalView-ITCH 5.0)
+LENGTHS = {b"S": 12, b"R": 39, b"A": 36, b"F": 40, b"E": 31, b"C": 36, b"X": 23, b"D": 19,
+           b"U": 35, b"P": 44, b"Q": 40, b"B": 19}  # fmt: skip
+
+_HEADER = struct.Struct(">cHH6s")  # type, stock locate, tracking number, timestamp
+_ADD = struct.Struct(">QcI8sI")  # ref, side, shares, stock, price (from offset 11)
+_EXEC = struct.Struct(">QIQ")  # ref, shares, match
+_EXEC_PRICE = struct.Struct(">QIQcI")  # ref, shares, match, printable, price
+_CANCEL = struct.Struct(">QI")  # ref, cancelled shares
+_DELETE = struct.Struct(">Q")
+_REPLACE = struct.Struct(">QQII")  # old ref, new ref, shares, price
+_TRADE = struct.Struct(">QcI8sIQ")  # ref (0), side, shares, stock, price, match
+_CROSS = struct.Struct(">Q8sIQc")  # shares, stock, price, match, cross type
+
+
+def timestamp(raw: bytes) -> int:
+    return int.from_bytes(raw, "big")
+
+
+def messages(stream: BinaryIO) -> Iterator[bytes]:
+    """Every message (without its length prefix), in order, read in large chunks."""
+    buf = b""
+    while True:
+        chunk = stream.read(CHUNK)
+        if not chunk:
+            break
+        buf = buf + chunk if buf else chunk
+        pos, n = 0, len(buf)
+        while pos + 2 <= n:
+            length = (buf[pos] << 8) | buf[pos + 1]
+            if pos + 2 + length > n:
+                break
+            yield buf[pos + 2 : pos + 2 + length]
+            pos += 2 + length
+        buf = buf[pos:]
+    if buf:
+        raise DataInputError(f"file ends inside a message ({len(buf)} bytes left)")
+
+
+def _check_length(msg: bytes) -> None:
+    want = LENGTHS.get(msg[:1])
+    if want is not None and len(msg) != want:
+        raise DataInputError(f"message {msg[:1]!r} has {len(msg)} bytes, spec says {want}")
+
+
+@dataclass
+class Order:
+    side: str  # "B" or "S"
+    price: int  # Price(4)
+    shares: int
+
+
+@dataclass
+class Tape:
+    """What H2 needs from a day, in message order. Every row carries the symbol's message
+    sequence number, so "the quote before a trade" is decided by order, not by timestamps
+    (many messages share a nanosecond).
+
+    quotes: (seq, ts, bid, bid size, ask, ask size) each time the top of the book changes
+        (prices Price(4); 0 when a side is empty).
+    trades: (seq, ts, price, shares, sign, hidden). ``sign`` is the true aggressor: an
+        execution of a resting buy order is seller-initiated (-1), of a resting sell order
+        buyer-initiated (+1). Hidden-order trades (``P``) carry no usable side (the field is
+        always "B" since 2014): sign 0, hidden 1. Crosses and non-printable executions are
+        left out.
+    """
+
+    quotes: list[tuple[int, int, int, int, int, int]] = field(default_factory=list)
+    trades: list[tuple[int, int, int, int, int, int]] = field(default_factory=list)
+    seq: int = 0
+    _top: tuple[int, int, int, int] = (0, 0, 0, 0)
+
+
+@dataclass(eq=False)  # compared by identity, never field by field
+class OrderBook:
+    """One symbol's order-by-order book with displayed size per level, checked as it goes."""
+
+    symbol: str
+    orders: dict[int, Order] = field(default_factory=dict)
+    levels: dict[str, dict[int, int]] = field(default_factory=lambda: {"B": {}, "S": {}})
+    in_market_hours: bool = False
+    counts: Counter[str] = field(default_factory=Counter)
+    problems: Counter[str] = field(default_factory=Counter)
+    crossed_events: int = 0
+    executed_shares: int = 0  # displayed executions (E, printable C)
+    hidden_shares: int = 0  # non-displayed trades (P)
+    crosses: list[tuple[str, int, int]] = field(default_factory=list)  # (type, price, shares)
+    tape: Tape | None = None
+    _heaps: dict[str, list[int]] = field(default_factory=lambda: {"B": [], "S": []})
+
+    # ---------------------------------------------------------------- levels
+
+    def _add_level(self, side: str, price: int, shares: int) -> None:
+        lv = self.levels[side]
+        if price not in lv:
+            heapq.heappush(self._heaps[side], -price if side == "B" else price)
+        lv[price] = lv.get(price, 0) + shares
+
+    def _remove_level(self, side: str, price: int, shares: int) -> None:
+        lv = self.levels[side]
+        left = lv.get(price, 0) - shares
+        if left < 0:
+            self.problems["level below zero"] += 1
+        if left <= 0:
+            lv.pop(price, None)
+        else:
+            lv[price] = left
+
+    def best(self, side: str) -> int | None:
+        """Best displayed price (heap with lazy deletion of empty levels)."""
+        heap, lv = self._heaps[side], self.levels[side]
+        while heap:
+            price = -heap[0] if side == "B" else heap[0]
+            if price in lv:
+                return price
+            heapq.heappop(heap)
+        return None
+
+    def _check_cross(self) -> None:
+        if not self.in_market_hours:
+            return
+        bid, ask = self.best("B"), self.best("S")
+        if bid is not None and ask is not None and bid >= ask:
+            self.crossed_events += 1
+
+    # ---------------------------------------------------------------- orders
+
+    def _reduce(self, ref: int, shares: int, kind: str) -> Order | None:
+        order = self.orders.get(ref)
+        if order is None:
+            self.problems[f"{kind} of an unknown order"] += 1
+            return None
+        if shares > order.shares:
+            self.problems[f"{kind} of more shares than the order has"] += 1
+            shares = order.shares
+        order.shares -= shares
+        self._remove_level(order.side, order.price, shares)
+        if order.shares == 0:
+            del self.orders[ref]
+        return order
+
+    def add(self, ref: int, side: str, shares: int, price: int) -> None:
+        if ref in self.orders:
+            self.problems["add of an order already on the book"] += 1
+            return
+        self.orders[ref] = Order(side, price, shares)
+        self._add_level(side, price, shares)
+        self._check_cross()
+
+    def _record_trade(self, ts: int, ref: int, shares: int, price: int | None) -> None:
+        """Before an execution changes the book: price (the order's own unless given) and the
+        true sign from the resting order's side."""
+        if self.tape is None:
+            return
+        order = self.orders.get(ref)
+        if order is not None:
+            sign = -1 if order.side == "B" else 1
+            self.tape.trades.append((self.tape.seq, ts, order.price if price is None else price,
+                                     shares, sign, 0))  # fmt: skip
+
+    def _record_top(self, ts: int) -> None:
+        if self.tape is None:
+            return
+        bid, ask = self.best("B"), self.best("S")
+        top = (bid or 0, self.levels["B"].get(bid, 0) if bid else 0,
+               ask or 0, self.levels["S"].get(ask, 0) if ask else 0)  # fmt: skip
+        if top != self.tape._top:
+            self.tape._top = top
+            self.tape.quotes.append((self.tape.seq, ts, *top))
+
+    def on_message(self, msg: bytes) -> None:
+        kind = msg[:1].decode()
+        self.counts[kind] += 1
+        body = msg[11:]
+        ts = int.from_bytes(msg[5:11], "big")
+        if self.tape is not None:
+            self.tape.seq += 1
+        self._apply(kind, body, ts)
+        self._record_top(ts)
+
+    def _apply(self, kind: str, body: bytes, ts: int) -> None:
+        if kind in "AF":
+            ref, side, shares, _, price = _ADD.unpack_from(body)
+            self.add(ref, side.decode(), shares, price)
+        elif kind == "E":
+            ref, shares, _ = _EXEC.unpack_from(body)
+            self._record_trade(ts, ref, shares, None)
+            if self._reduce(ref, shares, "execution") is not None:
+                self.executed_shares += shares
+        elif kind == "C":
+            ref, shares, _, printable, exec_price = _EXEC_PRICE.unpack_from(body)
+            if printable == b"Y":
+                self._record_trade(ts, ref, shares, exec_price)
+            if self._reduce(ref, shares, "execution") is not None and printable == b"Y":
+                self.executed_shares += shares
+        elif kind == "X":
+            ref, shares = _CANCEL.unpack_from(body)
+            self._reduce(ref, shares, "cancel")
+        elif kind == "D":
+            (ref,) = _DELETE.unpack_from(body)
+            order = self.orders.get(ref)
+            self._reduce(ref, order.shares if order else 0, "delete")
+        elif kind == "U":
+            old, new, shares, price = _REPLACE.unpack_from(body)
+            order = self.orders.get(old)
+            if self._reduce(old, order.shares if order else 0, "replace") is not None:
+                assert order is not None
+                self.add(new, order.side, shares, price)
+        elif kind == "P":
+            _, _, shares, _, trade_price, _ = _TRADE.unpack_from(body)
+            self.hidden_shares += shares
+            if self.tape is not None:
+                self.tape.trades.append((self.tape.seq, ts, trade_price, shares, 0, 1))
+        elif kind == "Q":
+            shares, _, price, _, cross_type = _CROSS.unpack_from(body)
+            self.crosses.append((cross_type.decode(), price, shares))
+
+
+@dataclass
+class ScanResult:
+    books: dict[str, OrderBook]
+    messages: int  # all messages in the file
+    by_type: Counter[str]
+    system_events: list[tuple[int, str]]  # (timestamp ns, event code)
+
+
+def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False) -> ScanResult:
+    """Read a whole ITCH file and build an order book for each of ``symbols``; with ``tape``,
+    each book also records its quotes and trades (``Tape``)."""
+    want = {s.ljust(8).encode(): s for s in symbols}
+    locate: dict[int, OrderBook] = {}
+    books = {s: OrderBook(s, tape=Tape() if tape else None) for s in symbols}
+    by_type: Counter[str] = Counter()
+    events: list[tuple[int, str]] = []
+    found: set[str] = set()
+    n = 0
+    with gzip.open(path, "rb") as f:
+        for msg in messages(f):  # type: ignore[arg-type]
+            n += 1
+            kind = msg[:1]
+            by_type[kind.decode()] += 1
+            if kind == b"S":
+                _check_length(msg)
+                _, _, _, ts = _HEADER.unpack_from(msg)
+                code = msg[11:12].decode()
+                events.append((timestamp(ts), code))
+                if code in ("Q", "M"):  # start and end of market hours
+                    for b in books.values():
+                        b.in_market_hours = code == "Q"
+            elif kind == b"R":
+                _check_length(msg)
+                stock = msg[11:19]
+                if stock in want:
+                    locate[int.from_bytes(msg[1:3], "big")] = books[want[stock]]
+                    found.add(want[stock])
+            else:
+                target = locate.get(int.from_bytes(msg[1:3], "big"))
+                if target is not None:
+                    _check_length(msg)
+                    target.on_message(msg)
+    missing = [s for s in symbols if s not in found]
+    if missing:
+        raise DataInputError(f"symbols not in the Stock Directory: {missing}")
+    return ScanResult(books, n, by_type, events)
