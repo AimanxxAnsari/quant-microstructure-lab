@@ -28,5 +28,5 @@ and Prices*). Nasdaq still publishes full TotalView-ITCH 5.0 days for free.
   server does not serve it): 282,229,684 messages in 139 s. AAPL (1,316,316 messages) and MSFT
   (1,211,895): no order referenced but missing, no size below zero, no crossed book in market
   hours, no order left at the end of the day.
-- Closing crosses 208.78 (AAPL) and 140.35 (MSFT) equal the official closes for that day
-  (Tiingo, unadjusted).
+- Closing crosses 208.78 (AAPL) and 140.35 (MSFT) equal the official closes for that day (for
+  a Nasdaq-listed stock the official close is the closing cross price).
