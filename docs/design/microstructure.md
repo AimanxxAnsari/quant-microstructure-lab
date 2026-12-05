@@ -55,3 +55,16 @@
 - Checks: a sweep merges into one order; alternating signs give R(1) = 1, R(2) = 0,
   C(1) = -1 by hand; a drift with unbalanced signs gives R = 0; a known exponent 0.4 is
   recovered from size buckets. ADR-0010.
+
+## Realised volatility (`volatility.py`)
+- `on_grid`, `realised_variance`, `returns_on_grid`: previous-tick sampling on grids shifted
+  by step / k, RV averaged over the k grids; refuses a grid that starts before the first
+  observation.
+- `tsrv(logp, k)`: two-scale RV and the noise bound RV_all / (2 n).
+- `hayashi_yoshida`: the sum of r^A_i r^B_j over overlapping intervals, vectorised with sorted
+  interval ends and a cumulative sum of B's returns; `hy_correlation` divides by noise-robust
+  variances; `lead_lag` shifts B's clock.
+- Checks: a noise-free walk has a flat signature; noise inflates RV as worked out by hand and
+  two-scale RV removes it; HY equals the realised covariance on a common clock and recovers
+  rho = 0.6 from asynchronous data where a fine grid gives under 0.1; the lead-lag profile
+  finds a known delay. ADR-0011.
