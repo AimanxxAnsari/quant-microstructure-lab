@@ -43,3 +43,15 @@
   change's mean square explained; the mid itself scores 0).
 - Checks: two hand-built chains with answers worked by hand; moves that ignore the state give
   g* near 0 and g*(S, 1 - I) = -g*(S, I); a chain that never mixes is refused. ADR-0009.
+
+## Price impact (`impact.py`)
+- `merge`, `orders(tape)`: executions with one timestamp and side become one market order with
+  the total volume and the mid just before it (ticks); hidden executions are left out.
+- `response(orders, lags)`: R(l) as the covariance of the sign with the mid change l orders
+  later, with a standard error that treats about N / l windows as independent; refuses lags
+  that leave fewer than two pairs.
+- `sign_acf`, `by_size`, `power_fit`: the sign autocorrelation, the one-order response in
+  volume quantile buckets, and log-log fits for gamma and psi.
+- Checks: a sweep merges into one order; alternating signs give R(1) = 1, R(2) = 0,
+  C(1) = -1 by hand; a drift with unbalanced signs gives R = 0; a known exponent 0.4 is
+  recovered from size buckets. ADR-0010.
