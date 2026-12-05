@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2
 
 install:
 	uv sync --all-groups
@@ -35,3 +35,15 @@ impact:
 
 volatility:
 	uv run python -m quant_micro.studies.volatility_study
+
+seasonality:
+	uv run python -m quant_micro.studies.seasonality_study
+
+ITCH_URL = https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/07302019.NASDAQ_ITCH50.gz
+
+itch:
+	mkdir -p data/itch
+	curl -fL -C - -o data/itch/07302019.NASDAQ_ITCH50.gz "$(ITCH_URL)"
+	gzip -t data/itch/07302019.NASDAQ_ITCH50.gz
+
+h2: signs ofi microprice impact volatility seasonality

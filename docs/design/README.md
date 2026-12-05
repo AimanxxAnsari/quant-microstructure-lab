@@ -10,7 +10,7 @@ Design docs describe how each component works. Decision records (in
 | Units, timestamps, prices and data rules | [conventions.md](conventions.md) | all |
 | Order books: the L2 book, Kraken's checksum, Binance's snapshot plus diff sync, Nasdaq ITCH 5.0 | [books.md](books.md) | H1 |
 | Recording: raw storage, the event log, verification while recording, data quality | [recording.md](recording.md) | H1 |
-| Microstructure statistics: the tape, trade signs, spreads, order-flow imbalance, microprice, price impact, realised volatility | [microstructure.md](microstructure.md) | H2 |
+| Microstructure statistics: the tape, trade signs, spreads, order-flow imbalance, microprice, price impact, realised volatility, intraday patterns | [microstructure.md](microstructure.md) | H2 |
 
 ## Key decisions and trade-offs
 
@@ -27,3 +27,4 @@ Design docs describe how each component works. Decision records (in
 | [0009](../decisions/ADR-0009-microprice.md) | Stoikov's microprice on event-time states (10 imbalance buckets, 1 and 2 tick spreads), fitted on half a day and scored on the other half against the weighted mid | Clock-time sampling rejected (the paper's chain is in event time); standard errors omitted (overlapping samples) |
 | [0010](../decisions/ADR-0010-price-impact.md) | Market orders rebuilt from same-time executions; response as a covariance with overlap-aware errors; gamma over lags 1 to 50; one-order impact by size | Executions as the unit rejected (a sweep counts many times); metaorder square-root law not tested (anonymous data) |
 | [0011](../decisions/ADR-0011-realised-volatility.md) | Signature plot on mids and trades with shifted-grid averaging, two-scale RV, grid correlations against Hayashi-Yoshida, and a lead-lag profile | Realised kernels not needed (little noise); summing the uneven lead-lag profile rejected (half-widths instead) |
+| [0012](../decisions/ADR-0012-intraday-patterns.md) | 15-minute buckets, time-weighted quotes on a 1 s grid, continuous-trading volume, edges against the median | Raw per-quote averages rejected (a quote's weight must follow how long it stood) |

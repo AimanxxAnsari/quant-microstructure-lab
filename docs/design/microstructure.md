@@ -68,3 +68,13 @@
   two-scale RV removes it; HY equals the realised covariance on a common clock and recovers
   rho = 0.6 from asynchronous data where a fine grid gives under 0.1; the lead-lag profile
   finds a known delay. ADR-0011.
+
+## Intraday patterns (`seasonality.py`)
+- `profile(tape, bucket_ns)`: per bucket of market hours (rounded to the grid), the
+  time-weighted quoted spread and depth at the best quotes from the quote prevailing at each
+  grid point, shares traded and executions, and volatility from mid returns over `ret_ns`
+  assigned to the bucket where each return ends.
+- `shape(x)`: first and last bucket as multiples of the median of the rest.
+- Checks: a quote change inside a bucket splits its time-weight as worked by hand; one return
+  lands in the right bucket; trade sums; buckets that do not divide the day are refused.
+  ADR-0012.
