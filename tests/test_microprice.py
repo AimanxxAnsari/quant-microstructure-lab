@@ -53,10 +53,37 @@ def test_a_chain_that_never_mixes_is_refused() -> None:
 
 def test_helpers() -> None:
     st = mp.States(np.array([0, 10, 20, 30]), np.array([100.0, 100.0, 100.5, 100.5]),
-                   np.array([1, 1, 2, 1]), np.array([0.1, 0.95, 0.5, 1.0]))  # fmt: skip
+                   np.array([1, 1, 2, 1]), np.array([0.1, 0.95, 0.5, 1.0]),
+                   np.zeros(4, np.int64))  # fmt: skip
     assert mp.bucket(st.imbalance, 10).tolist() == [1, 9, 5, 9]
     assert mp.next_change(st)[:2].tolist() == [0.5, 0.5] and np.isnan(mp.next_change(st)[2])
     fut = mp.future_mid(st, 15)
     assert fut[:2].tolist() == [100.0, 100.5] and np.isnan(fut[3])
     assert mp.r2(np.zeros(3), np.array([1.0, -1.0, 0.5])) == 0.0
     assert mp.r2(np.array([1.0, -1.0]), np.array([1.0, -1.0])) == 1.0
+
+
+def test_nothing_crosses_a_session_break() -> None:
+    # two sessions: the mid jumps 2.5 ticks across the break, which is not a move
+    st = mp.States(np.array([0, 10, 20, 30, 40]), np.array([100.0, 100.0, 102.5, 103.0, 103.0]),
+                   np.ones(5, np.int64), np.array([0.2, 0.2, 0.2, 0.2, 0.2]),
+                   np.array([0, 0, 1, 1, 1]))  # fmt: skip
+    nxt = mp.next_change(st)
+    assert np.isnan(nxt[0]) and np.isnan(nxt[1])  # session 0 never moves again
+    assert nxt[2:].tolist()[0] == 0.5 and np.isnan(nxt[3])
+    assert mp.future_mid(st, 5)[0] == 100.0  # 5 ns later: still inside session 0
+    fut = mp.future_mid(st, 15)
+    assert np.isnan(fut[0]) and np.isnan(fut[1])  # past session 0's last state (at 10)
+    assert fut[2] == 103.0 and np.isnan(fut[3])
+    assert st.same_session_next().tolist() == [True, False, True, True, False]
+    # the fit sees transitions 0->1, 2->3, 3->4 only: the jump across the break never enters
+    mixed = mp.States(st.ts, st.mid, st.spread, np.array([0.2, 0.8, 0.2, 0.8, 0.2]), st.session)
+    f = mp.fit(mixed, np.ones(5, bool), n_imb=2, n_spread=1)
+    assert f.transitions == 3 and f.kept == 1.0
+
+
+def test_kept_share_by_move() -> None:
+    # moves: 0 (kept), +0.5 (kept), +3 (dropped: too big), 0 into a 5-tick spread (dropped)
+    st = mp.States(np.arange(5), np.array([100.0, 100.0, 100.5, 103.5, 103.5]),
+                   np.array([1, 1, 1, 1, 5]), np.full(5, 0.5), np.zeros(5, np.int64))  # fmt: skip
+    assert mp.kept_by_move(st) == (0.5, 0.5)

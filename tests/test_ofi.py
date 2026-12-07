@@ -55,3 +55,20 @@ def test_least_squares() -> None:
     assert g.n == 10 and 0 < g.r2 < 1 and g.beta_se > 0
     with pytest.raises(InvalidParameterError):
         ofi.ols(np.ones(5), np.arange(5.0))
+
+
+def test_intervals_stay_inside_each_session() -> None:
+    # session 0 spans [0, 25), session 1 [100, 130); the mid jumps 10 ticks across the break
+    quotes = [(1, 0, 10_000, 5, 10_100, 5), (2, 5, 10_000, 8, 10_100, 5),
+              (3, 100, 11_000, 4, 11_100, 5), (4, 112, 11_100, 4, 11_200, 5)]  # fmt: skip
+    t = _tape(quotes, [(5, 115, 11_100, 2, 1, 0)])
+    t = type(t)(t.symbol, {**t.quotes, "session": np.array([0, 0, 1, 1])},
+                {**t.trades, "session": np.array([1])}, 0, 130,
+                spans=np.array([[0, 25], [100, 130]]))  # fmt: skip
+    assert ofi.contributions(t.quotes).tolist() == [0, 3, 0, 9]  # no e_n across the break
+    iv = ofi.intervals(t, 10)
+    # (0, 10], (10, 20] in session 0; (100, 110], (110, 120], (120, 130] in session 1
+    assert iv.end_ns.tolist() == [10, 20, 110, 120, 130]
+    assert iv.ofi.tolist() == [3.0, 0.0, 0.0, 9.0, 0.0]
+    assert iv.dmid_ticks.tolist() == [0.0, 0.0, 0.0, 1.0, 0.0]
+    assert iv.trade_imbalance.tolist() == [0.0, 0.0, 0.0, 2.0, 0.0]

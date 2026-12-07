@@ -15,7 +15,9 @@ the mid from that state, P_micro = M + g*(x), estimated from the chain of states
 The data are symmetrised first (each transition also enters mirrored: imbalance I -> 1 - I,
 mid move k -> -k), so g*(S, 1 - I) = -g*(S, I) and the sum converges. Following the paper,
 only spreads up to ``n_spread`` ticks and mid moves of at most one tick are kept (``Fit``
-reports the share kept). All prices here are in ticks of $0.01.
+reports the share kept). All prices here are in ticks of the tape.
+
+Sessions: a transition, the mid's next move and a clock horizon all stay inside one session.
 """
 
 from __future__ import annotations
@@ -27,29 +29,36 @@ import numpy as np
 from quant_micro.errors import DataInputError, InvalidParameterError
 from quant_micro.tape import TapeData
 
-TICK = 100  # $0.01 in Price(4) units
 MOVES = np.array([-1.0, -0.5, 0.5, 1.0])  # mid moves kept, ticks
 Array = np.ndarray
 
 
 @dataclass(frozen=True)
 class States:
-    """One row per two-sided top-of-book change (market hours)."""
+    """One row per two-sided top-of-book change inside its session's span."""
 
-    ts: Array  # ns since midnight
+    ts: Array  # ns
     mid: Array  # ticks
     spread: Array  # ticks (integer)
     imbalance: Array  # Qb / (Qb + Qa)
+    session: Array
+
+    def same_session_next(self) -> Array:
+        """True for each state whose next state is in the same session (last one: False)."""
+        out = np.zeros(self.ts.size, bool)
+        out[:-1] = self.session[1:] == self.session[:-1]
+        return out
 
 
 def states(tape: TapeData) -> States:
     q = tape.quotes
-    ok = ((q["ts"] >= tape.open_ns) & (q["ts"] < tape.close_ns) & (q["bid"] > 0) & (q["ask"] > 0)
+    ok = (tape.in_span(q["ts"], q["session"]) & (q["bid"] > 0) & (q["ask"] > 0)
           & (q["bid_size"] + q["ask_size"] > 0))  # fmt: skip
     bid, ask = q["bid"][ok].astype(float), q["ask"][ok].astype(float)
     qb, qa = q["bid_size"][ok].astype(float), q["ask_size"][ok].astype(float)
-    return States(q["ts"][ok], (bid + ask) / 2 / TICK, np.rint((ask - bid) / TICK).astype(int),
-                  qb / (qb + qa))  # fmt: skip
+    tick = tape.tick
+    return States(q["ts"][ok], (bid + ask) / 2 / tick, np.rint((ask - bid) / tick).astype(int),
+                  qb / (qb + qa), q["session"][ok])  # fmt: skip
 
 
 def bucket(imbalance: Array, n_imb: int) -> Array:
@@ -123,28 +132,39 @@ def fit_transitions(spread: Array, imb_bucket: Array, dmid: Array, next_spread: 
 
 
 def fit(st: States, sel: Array, n_imb: int = 10, n_spread: int = 2) -> Fit:
-    """Fit on consecutive states i -> i + 1 with both inside ``sel`` (a boolean mask)."""
-    i = np.flatnonzero(sel[:-1] & sel[1:])
+    """Fit on consecutive states i -> i + 1 with both inside ``sel`` (a boolean mask) and in
+    the same session."""
+    i = np.flatnonzero(sel[:-1] & sel[1:] & st.same_session_next()[:-1])
     b = bucket(st.imbalance, n_imb)
     return fit_transitions(st.spread[i], b[i], st.mid[i + 1] - st.mid[i], st.spread[i + 1],
                            b[i + 1], n_imb, n_spread)  # fmt: skip
 
 
+def _session_last(st: States) -> Array:
+    """Time of the last state of each state's session."""
+    last = np.flatnonzero(~st.same_session_next())  # the last state of each session
+    return st.ts[last[np.searchsorted(last, np.arange(st.ts.size), side="left")]]
+
+
 def future_mid(st: States, horizon_ns: int) -> Array:
-    """Mid prevailing ``horizon_ns`` after each state (NaN past the last state)."""
+    """Mid prevailing ``horizon_ns`` after each state (NaN past the last state of its
+    session)."""
     j = np.searchsorted(st.ts, st.ts + horizon_ns, side="right") - 1
     out = st.mid[j].astype(float)
-    out[st.ts + horizon_ns > st.ts[-1]] = np.nan
+    out[st.ts + horizon_ns > _session_last(st)] = np.nan
     return out
 
 
 def next_change(st: States) -> Array:
-    """The mid's next non-zero move after each state, ticks (NaN if none)."""
+    """The mid's next non-zero move after each state in the same session, ticks (NaN if
+    none)."""
     mid = st.mid
-    change = np.flatnonzero(np.diff(mid) != 0) + 1  # states where the mid has just moved
+    same = st.same_session_next()[:-1]
+    change = np.flatnonzero((np.diff(mid) != 0) & same) + 1  # states where the mid just moved
     j = np.searchsorted(change, np.arange(mid.size), side="right")
     out = np.full(mid.size, np.nan)
     ok = j < change.size
+    ok[ok] = st.session[change[j[ok]]] == st.session[ok]
     out[ok] = mid[change[j[ok]]] - mid[ok]
     return out
 
@@ -155,3 +175,17 @@ def r2(adj: Array, realised: Array) -> float:
     ok = np.isfinite(adj) & np.isfinite(realised)
     a, d = adj[ok], realised[ok]
     return float(1 - np.mean((d - a) ** 2) / np.mean(d**2))
+
+
+def kept_by_move(st: States, n_spread: int = 2) -> tuple[float, float]:
+    """Share of same-session transitions inside the state space (spreads 1 to ``n_spread``
+    at both ends, mid move of at most one tick), among those where the mid moved and those
+    where it did not. A gap between the two means the fit sees a biased sample of moves."""
+    i = np.flatnonzero(st.same_session_next()[:-1])
+    d = st.mid[i + 1] - st.mid[i]
+    ok = ((st.spread[i] >= 1) & (st.spread[i] <= n_spread) & (st.spread[i + 1] >= 1)
+          & (st.spread[i + 1] <= n_spread) & (np.abs(d) <= 1.0 + 1e-9))  # fmt: skip
+    moved = d != 0
+    if not moved.any() or moved.all():
+        raise DataInputError("need transitions with and without a mid move")
+    return float(ok[moved].mean()), float(ok[~moved].mean())

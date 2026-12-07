@@ -1,5 +1,9 @@
 # Microstructure statistics (H2)
 
+Every study runs on either source: `--source itch` (the default, one Nasdaq ITCH day) or
+`--source kraken` (the Kraken recording). Both give a `tape.TapeData`; see "Sessions" and
+"The Kraken tape" at the end. ADR-0014.
+
 ## The tape (`itch.Tape`, `tape.py`)
 - With `scan(..., tape=True)` each order book records, in message order: quotes (sequence,
   time, best bid and size, best ask and size) whenever the top of the book changes, and trades
@@ -78,3 +82,50 @@
 - Checks: a quote change inside a bucket splits its time-weight as worked by hand; one return
   lands in the right bucket; trade sums; buckets that do not divide the day are refused.
   ADR-0012.
+
+## Sessions (`tape.TapeData`)
+- A tape is split into sessions, stretches over which the book is continuous. Each session
+  has a span, the [start, end) part the studies analyse, and `known_until`, after which its
+  book is unknown. ITCH: one session, span = market hours, book known all day. Kraken: one
+  session per snapshot, span = from the snapshot to the last message before the break,
+  clipped to the window, book known to the end of the span.
+- `tick` (price units per tick) and `price_scale` (currency per unit) replace the old
+  hard-coded ITCH tick.
+- Rules every study follows: a trade sees quotes from its own session only, and a later mid
+  only while that session's book is known (`signs.prevailing`, `signs.quote_at`); the tick
+  rule starts again after a break; OFI intervals are laid out inside each span from its start
+  and `e_n` is zero for a session's first quote; microprice transitions, next moves and clock
+  horizons stay inside one session; impact pairs orders only within a session and never merges
+  fills across one; volatility samples each span on its own grids (`volatility.pieces`,
+  `rv_pieces`) and pairs two assets over the intersection of their spans; the hourly profile
+  counts only time inside spans.
+- Checks: each rule on a handmade two-session tape, worked by hand.
+
+## The Kraken tape (`kraken_tape.py`)
+- `replay` reads the raw rows of one pair in written (arrival) order, never sorted by receive
+  time, and passes every book message through `KrakenBook`, so each checksum is verified again.
+  It keeps a quote row whenever the best bid or ask (price or size) changes, and every trade
+  with the taker's side as the true sign. Prices are whole ticks (BTC/USD 0.1, ETH/USD 0.01),
+  checked on every level of every message.
+- Times are Kraken's exchange timestamps, raised where needed so they never decrease in
+  arrival order (count and largest repair kept). A snapshot has no timestamp: its quote takes
+  the next timestamped message's.
+- A book subscribe acknowledgement (a new connection) or a checksum mismatch makes the book
+  untrusted until the next snapshot: updates are skipped and trades dropped, both counted.
+- `build` writes `<PAIR>_quotes.parquet`, `_trades.parquet` and `_meta.json` (counts and
+  spans) under `data/kraken/tape/<window>/`; `load` returns a `TapeData`. About 25 minutes of
+  CPU per pair for the 68-hour window (`make kraken-tape`).
+- Checks: a handmade recording with a deep-level update (no quote), a timestamp that steps
+  back, a checksum mismatch, a dropped trade, a second snapshot and a new connection; the
+  window; off-grid prices refused.
+
+## On Kraken, study by study
+- Signs: also the share of fills at the best price (`at_touch`), since many fills walk the
+  book; spreads shown to three decimals.
+- Impact: the response also in bps (`impact.orders(unit="bps")`), because a BTC tick is a
+  tiny share of the price.
+- Microprice: `microprice.kept_by_move` reports the share of transitions kept with and
+  without a mid move; on Kraken almost every move leaves the paper's state space.
+- Volatility: per 24-hour day from the time covered; two-scale RV per session (sessions with
+  at least 100 observations).
+- Seasonality: `seasonality.hourly`, by hour of the UTC day, pooled over the days.

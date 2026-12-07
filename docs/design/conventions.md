@@ -12,3 +12,6 @@
   fresh snapshot; they never interpolate or fill.
 - **Data.** Recorded and downloaded data live under `data/` (git-ignored) and are never
   committed; studies state their data window and reproduce from a reader's own recordings.
+- **Sessions.** A tape is split into sessions at every feed break (Kraken: every snapshot);
+  no return, OFI sum, lag or transition is computed across one. Kraken tapes use Kraken's
+  exchange timestamps in arrival order, made non-decreasing; ITCH tapes use ns since midnight.

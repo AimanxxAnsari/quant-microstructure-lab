@@ -12,6 +12,9 @@ at the best quotes (roughly 1 / depth).
 
 Trade imbalance (signed traded shares, true signs) over the same intervals is the comparison:
 the paper finds OFI explains price changes much better.
+
+Intervals are laid out inside each session's span from its start (ITCH: market hours), so none
+straddles a session break, and e_n is zero for the first quote of a session.
 """
 
 from __future__ import annotations
@@ -21,14 +24,15 @@ from dataclasses import dataclass
 import numpy as np
 
 from quant_micro.errors import InvalidParameterError
+from quant_micro.signs import mids, quote_at
 from quant_micro.tape import TapeData
 
-TICK = 100  # $0.01 in Price(4) units
 Array = np.ndarray
 
 
 def contributions(quotes: dict[str, Array]) -> Array:
-    """e_n for each quote change n >= 1 (the first quote has no predecessor: 0)."""
+    """e_n for each quote change n >= 1 (the first quote, and the first of each session, have
+    no predecessor: 0)."""
     pb, qb = quotes["bid"].astype(float), quotes["bid_size"].astype(float)
     pa, qa = quotes["ask"].astype(float), quotes["ask_size"].astype(float)
     e = np.zeros(pb.size)
@@ -36,6 +40,8 @@ def contributions(quotes: dict[str, Array]) -> Array:
              - (pa[1:] <= pa[:-1]) * qa[1:] + (pa[1:] >= pa[:-1]) * qa[:-1])  # fmt: skip
     # a side that was or becomes empty (price 0) carries no meaningful queue
     e[1:] = np.where((pb[1:] > 0) & (pb[:-1] > 0) & (pa[1:] > 0) & (pa[:-1] > 0), e[1:], 0.0)
+    if "session" in quotes:
+        e[1:] = np.where(np.diff(quotes["session"]) == 0, e[1:], 0.0)
     return e
 
 
@@ -48,30 +54,48 @@ class Intervals:
     depth: Array  # mean of (bid size + ask size) / 2 over the quote changes in the interval
 
 
-def intervals(tape: TapeData, dt_ns: int) -> Intervals:
-    """OFI, trade imbalance and mid change on a grid of ``dt_ns`` over market hours."""
+def grid(tape: TapeData, dt_ns: int) -> tuple[Array, Array, Array]:
+    """Interval starts, ends and sessions: whole steps of ``dt_ns`` inside each span, from its
+    start; the remainder at the end of a span is left out."""
     if dt_ns <= 0:
         raise InvalidParameterError("dt must be positive")
-    edges = np.arange(tape.open_ns, tape.close_ns + 1, dt_ns)
+    starts, sess = [], []
+    for s, (a, b) in enumerate(tape.span_array):
+        edges = np.arange(a, b + 1, dt_ns)
+        starts.append(edges[:-1])
+        sess.append(np.full(edges.size - 1, s))
+    lo = np.concatenate(starts).astype(np.int64)
+    return lo, lo + dt_ns, np.concatenate(sess).astype(np.int64)
+
+
+def _which(lo: Array, hi: Array, sess: Array, ts: Array, session: Array) -> Array:
+    """Interval holding each time in (lo, hi] of its own session, or -1."""
+    k = np.searchsorted(hi, ts, side="left")
+    kk = np.minimum(k, hi.size - 1)
+    ok = (k < hi.size) & (ts > lo[kk]) & (sess[kk] == session)
+    return np.where(ok, kk, -1)
+
+
+def intervals(tape: TapeData, dt_ns: int) -> Intervals:
+    """OFI, trade imbalance and mid change on a grid of ``dt_ns`` inside the spans."""
+    lo, hi, sess = grid(tape, dt_ns)
     q, t = tape.quotes, tape.trades
+    n = lo.size
     e = contributions(q)
-    k = np.searchsorted(edges, q["ts"], side="left") - 1  # quote in (edge k, edge k + 1]
-    n = edges.size - 1
-    ok = (k >= 0) & (k < n)
+    k = _which(lo, hi, sess, q["ts"], q["session"])
+    ok = k >= 0
     ofi = np.bincount(k[ok], weights=e[ok], minlength=n)
     depth_sum = np.bincount(k[ok], weights=((q["bid_size"] + q["ask_size"]) / 2)[ok], minlength=n)
     depth_n = np.bincount(k[ok], minlength=n)
-    kt = np.searchsorted(edges, t["ts"], side="left") - 1
-    okt = (kt >= 0) & (kt < n) & (t["sign"] != 0)
+    kt = _which(lo, hi, sess, t["ts"], t["session"])
+    okt = (kt >= 0) & (t["sign"] != 0)
     ti = np.bincount(kt[okt], weights=(t["sign"] * t["shares"])[okt].astype(float), minlength=n)
-    # mid prevailing at each edge: the last quote at or before it
-    i = np.searchsorted(q["ts"], edges, side="right") - 1
-    bid = np.where(i >= 0, q["bid"][np.maximum(i, 0)], 0).astype(float)
-    ask = np.where(i >= 0, q["ask"][np.maximum(i, 0)], 0).astype(float)
-    mid = np.where((bid > 0) & (ask > 0), (bid + ask) / 2, np.nan)
+    # mids prevailing at each edge: the last quote of the same session at or before it
+    m0 = mids(tape, quote_at(tape, lo, sess))
+    m1 = mids(tape, quote_at(tape, hi, sess))
     with np.errstate(invalid="ignore", divide="ignore"):
         depth = depth_sum / depth_n
-    return Intervals(edges[1:], ofi, ti, np.diff(mid) / TICK, depth)
+    return Intervals(hi, ofi, ti, (m1 - m0) / tape.tick, depth)
 
 
 @dataclass(frozen=True)

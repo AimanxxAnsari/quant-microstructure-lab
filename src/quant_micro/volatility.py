@@ -19,9 +19,15 @@ signature plot. Two remedies:
   comes from assets trading at different moments. It does not fix delayed reactions: when one
   asset responds to the other a second later, their intervals do not overlap. ``lead_lag``
   shifts one clock to measure that.
+
+A recording with breaks is cut into pieces, one per session span (``pieces``); each piece is
+sampled on its own grids, so no return spans a break, and RV is summed over the pieces with
+the time their grids cover (``rv_pieces``), for a variance per unit of time.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -105,3 +111,51 @@ def lead_lag(ta: Array, xa: Array, tb: Array, xb: Array, shifts: Array) -> Array
 def grid_correlation(ra: list[Array], rb: list[Array]) -> float:
     """Correlation of returns on a common grid, averaged over the shifted grids."""
     return float(np.mean([np.corrcoef(a, b)[0, 1] for a, b in zip(ra, rb, strict=True)]))
+
+
+@dataclass(frozen=True)
+class Piece:
+    """The observations of one span, and the stretch [start, end] to sample: from the first
+    observation inside the span to the span's end (the last one prevails until then)."""
+
+    ts: Array
+    x: Array
+    start: int
+    end: int
+
+
+def pieces(ts: Array, x: Array, spans: Array) -> list[Piece]:
+    """One piece per span [a, b) holding at least one observation, in time order. Spans must
+    not overlap, so a time decides the session."""
+    out = []
+    for a, b in np.asarray(spans):
+        i, j = np.searchsorted(ts, [a, b], side="left")
+        if j > i:
+            out.append(Piece(ts[i:j], x[i:j], int(ts[i]), int(b)))
+    return out
+
+
+def intersect(sa: Array, sb: Array) -> Array:
+    """The overlaps of two lists of non-overlapping [start, end) spans."""
+    out = [(max(a0, b0), min(a1, b1)) for a0, a1 in sa for b0, b1 in sb
+           if max(a0, b0) < min(a1, b1)]  # fmt: skip
+    return np.array(sorted(out), dtype=np.int64).reshape(-1, 2)
+
+
+def rv_pieces(ps: list[Piece], step: int, k: int = 1) -> tuple[float, float, list[Array]]:
+    """RV summed over the pieces long enough for two steps, the time the grids cover (ns,
+    mean over the k shifted grids), and each grid's returns pooled over the pieces."""
+    rv, covered = 0.0, 0.0
+    pooled: list[list[Array]] = [[] for _ in range(k)]
+    for p in ps:
+        if p.end - p.start < 2 * step:
+            continue
+        grids = _grids(p.start, p.end, step, k)
+        rets = [np.diff(on_grid(p.ts, p.x, g)) for g in grids]
+        rv += float(np.mean([np.sum(r**2) for r in rets]))
+        covered += float(np.mean([g[-1] - g[0] for g in grids]))
+        for j, r in enumerate(rets):
+            pooled[j].append(r)
+    if covered == 0:
+        raise DataInputError("no span is long enough for two steps")
+    return rv, covered, [np.concatenate(r) for r in pooled]

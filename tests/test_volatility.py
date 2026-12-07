@@ -87,3 +87,29 @@ def test_half_width_of_the_lead_lag_profile() -> None:
     shifts = np.array([-2.0, -1.0, 0.0, 1.0, 2.0])
     assert half_width(shifts, np.array([0.0, 0.5, 1.0, 0.75, 0.25])) == pytest.approx((1.0, 1.5))
     assert half_width(shifts, np.array([0.9, 0.9, 1.0, 0.9, 0.9])) == (2.0, 2.0)  # never halves
+
+
+def test_pieces_keep_returns_inside_each_span() -> None:
+    # two spans; the price jumps by 1.0 across the break, which must not count
+    ts = np.array([0, 10, 20, 100, 110, 120])
+    x = np.array([0.0, 0.1, 0.0, 1.0, 1.1, 1.0])
+    spans = np.array([[0, 30], [100, 130]])
+    ps = V.pieces(ts, x, spans)
+    got = [(p.start, p.end, p.ts.tolist()) for p in ps]
+    assert got == [(0, 30, [0, 10, 20]), (100, 130, [100, 110, 120])]
+    rv, covered, rets = V.rv_pieces(ps, 10)
+    # each span: grid 0, 10, 20, 30 -> returns 0.1, -0.1, 0 -> 0.02; covered 30 each
+    assert rv == pytest.approx(0.04) and covered == 60.0
+    assert rets[0].tolist() == pytest.approx([0.1, -0.1, 0.0, 0.1, -0.1, 0.0])
+    # a step too long for either span is refused rather than spanning the break
+    with pytest.raises(DataInputError):
+        V.rv_pieces(ps, 20)
+    # a span with no observation gives no piece
+    assert len(V.pieces(ts, x, np.array([[0, 30], [40, 90], [100, 130]]))) == 2
+
+
+def test_span_intersection() -> None:
+    a = np.array([[0, 10], [20, 30]])
+    b = np.array([[5, 25], [28, 40]])
+    assert V.intersect(a, b).tolist() == [[5, 10], [20, 25], [28, 30]]
+    assert V.intersect(a, np.array([[10, 20]])).size == 0

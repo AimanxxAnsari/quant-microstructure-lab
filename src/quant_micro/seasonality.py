@@ -9,6 +9,10 @@ Quote-based statistics are time-weighted by sampling the prevailing quote on a f
 
 Trade statistics count every execution in the bucket, hidden ones included: shares traded and
 the number of executions.
+
+``hourly`` does the same by hour of day (UTC) for a market that never closes, pooling the days
+of a recording with breaks: only time inside the session spans counts, so volume, executions
+and variance are per hour of data actually covered, and no return spans a break.
 """
 
 from __future__ import annotations
@@ -17,7 +21,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from quant_micro.errors import InvalidParameterError
+from quant_micro.errors import DataInputError, InvalidParameterError
+from quant_micro.signs import mids, quote_at
 from quant_micro.tape import TapeData
 
 Array = np.ndarray
@@ -88,3 +93,76 @@ def shape(x: Array, edge: int = 1) -> tuple[float, float]:
         raise InvalidParameterError("need more buckets than the two edges")
     mid = float(np.median(x[edge:-edge]))
     return float(np.mean(x[:edge]) / mid), float(np.mean(x[-edge:]) / mid)
+
+
+HOUR_NS = 3_600_000_000_000
+DAY_NS = 24 * HOUR_NS
+
+
+@dataclass(frozen=True)
+class HourProfile:
+    hour: Array  # bucket of the day (0 to 23 for hours)
+    covered_hours: Array  # data inside the spans, per bucket, in buckets' worth
+    spread_bps: Array  # time-weighted
+    depth: Array  # time-weighted (bid size + ask size) / 2
+    volume: Array  # per bucket of data covered
+    executions: Array  # per bucket of data covered
+    vol_bps: Array  # sqrt of the mean variance per bucket of data covered
+
+
+def _span_grid(tape: TapeData, step: int) -> tuple[Array, Array]:
+    """Grid points on multiples of ``step`` inside each span, and their sessions."""
+    pts, ses = [], []
+    for s, (a, b) in enumerate(tape.span_array):
+        g = np.arange(-(-a // step) * step, b, step)
+        pts.append(g)
+        ses.append(np.full(g.size, s))
+    return np.concatenate(pts).astype(np.int64), np.concatenate(ses).astype(np.int64)
+
+
+def hourly(tape: TapeData, grid_ns: int = 1_000_000_000, ret_ns: int = 10_000_000_000,
+           bucket_ns: int = HOUR_NS, day_ns: int = DAY_NS) -> HourProfile:  # fmt: skip
+    """Statistics by bucket of the day (hours of the UTC day by default), over the spans."""
+    if min(grid_ns, ret_ns, bucket_ns) <= 0 or day_ns % bucket_ns or bucket_ns % ret_ns:
+        raise InvalidParameterError("buckets must divide the day into whole return steps")
+    n = day_ns // bucket_ns
+    grid, ses = _span_grid(tape, grid_ns)
+    if grid.size == 0:
+        raise DataInputError("no time inside the spans")
+    k = (grid % day_ns) // bucket_ns
+    q = tape.quotes
+    i = quote_at(tape, grid, ses)
+    j = np.maximum(i, 0)
+    two = (i >= 0) & (q["bid"][j] > 0) & (q["ask"][j] > 0)
+    bid, ask = q["bid"][j].astype(float), q["ask"][j].astype(float)
+    spread = np.where(two, 1e4 * (ask - bid) / np.where(two, (ask + bid) / 2, 1.0), 0.0)
+    depth = (q["bid_size"][j] + q["ask_size"][j]) / 2
+    cnt = np.bincount(k[two], minlength=n).astype(float)
+    covered = np.bincount(k, minlength=n) * grid_ns / bucket_ns
+    with np.errstate(invalid="ignore", divide="ignore"):
+        spread_b = np.bincount(k[two], weights=spread[two], minlength=n) / cnt
+        depth_b = np.bincount(k[two], weights=depth[two], minlength=n) / cnt
+    # trades inside the spans, per bucket of data covered
+    t = tape.trades
+    okt = tape.in_span(t["ts"], t["session"])
+    kt = (t["ts"][okt] % day_ns) // bucket_ns
+    with np.errstate(invalid="ignore", divide="ignore"):
+        volume = np.bincount(kt, weights=t["shares"][okt].astype(float), minlength=n) / covered
+        execs = np.bincount(kt, minlength=n) / covered
+    return HourProfile(np.arange(n), covered, spread_b, depth_b, volume, execs,
+                       _hour_vol(tape, ret_ns, bucket_ns, day_ns, n))  # fmt: skip
+
+
+def _hour_vol(tape: TapeData, ret_ns: int, bucket_ns: int, day_ns: int, n: int) -> Array:
+    """Mid returns over ``ret_ns`` with both ends in one span, assigned to the bucket where
+    they end; the root of their mean variance per bucket of returns covered, in bps."""
+    rg, ses = _span_grid(tape, ret_ns)
+    logm = np.log(mids(tape, quote_at(tape, rg, ses)))
+    r = np.diff(logm)
+    ok = (np.diff(ses) == 0) & np.isfinite(r)
+    kr = ((rg[1:] - 1) % day_ns) // bucket_ns
+    var = np.bincount(kr[ok], weights=r[ok] ** 2, minlength=n)
+    per = np.bincount(kr[ok], minlength=n) * ret_ns / bucket_ns
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out: Array = 1e4 * np.sqrt(var / per)
+    return out
