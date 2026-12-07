@@ -58,9 +58,12 @@ def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
                 res["scatter"] = {"ofi": iv.ofi.tolist(), "dmid": iv.dmid_ticks.tolist(),
                                   "beta": pooled.beta, "alpha": pooled.alpha}  # fmt: skip
         w = res[str(MAIN)]["ofi"]
-        slope = ofi.ols(np.log(np.array(w["depths"])), np.log(np.array(w["betas"])))
+        ld, lb = np.log(np.array(w["depths"])), np.log(np.array(w["betas"]))
+        slope = ofi.ols(ld, lb)
+        lags = ofi.newey_west_lags(slope.n)
         res["depth_slope"] = {"slope": slope.beta, "se": slope.beta_se, "r2": slope.r2,
-                              "intercept": slope.alpha, "windows": len(w["betas"])}  # fmt: skip
+                              "intercept": slope.alpha, "windows": len(w["betas"]),
+                              "hac_se": ofi.hac_se(ld, lb, lags), "hac_lags": lags}  # fmt: skip
         out["symbols"][sym] = res
     return out
 
@@ -198,7 +201,7 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
                       "median slope (ticks per coin)", "windows"], rows)  # fmt: skip
     m = {s: res["symbols"][s][str(MAIN)] for s in syms}
     ds = {s: res["symbols"][s]["depth_slope"] for s in syms}
-    away = {s: abs(ds[s]["slope"] + 1) / ds[s]["se"] for s in syms}
+    away = {s: abs(ds[s]["slope"] + 1) / ds[s]["hac_se"] for s in syms}
     b, e = syms
     ofi = {s: 100 * m[s]["ofi"]["mean_r2"] for s in syms}
     ti = {s: 100 * m[s]["trade_imbalance"]["mean_r2"] for s in syms}
@@ -210,7 +213,7 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
                 f"and {min(it):.0f} to {max(it):.0f}% for trades.")  # fmt: skip
 
     def verdict(sym: str) -> str:
-        zero = abs(ds[sym]["slope"]) / ds[sym]["se"] < 2
+        zero = abs(ds[sym]["slope"]) / ds[sym]["hac_se"] < 2
         if away[sym] < 2 and zero:
             return "too uncertain to tell -1 from 0"
         if away[sym] < 2:
@@ -235,9 +238,10 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
 - Over {MAIN} s intervals OFI explains {ofi[b]:.0f}% (BTC) and {ofi[e]:.0f}% (ETH) of the mid's
   moves on average across windows; signed trade volume {ti[b]:.0f}% and {ti[e]:.0f}%.{comp}
 - Across {ds[b]["windows"]} and {ds[e]["windows"]} windows, log slope on log mean depth gives
-  {ds[b]["slope"]:.2f} +- {ds[b]["se"]:.2f} (BTC, {verdict(b)}) and
-  {ds[e]["slope"]:.2f} +- {ds[e]["se"]:.2f} (ETH, {verdict(e)}). The errors are classical and
-  windows next to each other are not independent, so these intervals are too narrow.
+  {ds[b]["slope"]:.2f} +- {ds[b]["hac_se"]:.2f} (BTC, {verdict(b)}) and
+  {ds[e]["slope"]:.2f} +- {ds[e]["hac_se"]:.2f} (ETH, {verdict(e)}). Errors are Newey-West with
+  {ds[b]["hac_lags"]} lags, since neighbouring windows move together; the classical errors
+  would be {ds[b]["se"]:.2f} and {ds[e]["se"]:.2f}.
 - Depth here is the size at the best price only, and on these books the next level is often
   far away, so it may measure the cost of a move badly. {_window(cov)} of one venue in one
   week cannot say whether any of this holds elsewhere.

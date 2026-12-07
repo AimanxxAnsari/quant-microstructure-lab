@@ -96,6 +96,7 @@ def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
             "quoted_spread_bps": signs.quoted_spread_bps(t), "spreads_bps": sp,
             "one_tick_share": one_tick_share(t), "coverage": coverage(t),
             "at_touch": at_touch(t, hours), "by_half": spread_by_half(t),
+            **({"build": source.build_stats(repo, sym)} if source.key != "itch" else {}),
             "tick_bps": float(1e4 * t.tick / np.median(t.quotes["bid"] + t.quotes["ask"]) * 2),
         }  # fmt: skip
     return out
@@ -283,7 +284,7 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
     )
     cov = {s: res["symbols"][s]["coverage"] for s in res["symbols"]}
     note = (f"Every Kraken trade carries the taker's side, so every trade has a true sign: {n} "
-            "trades (each fill counts as one).")  # fmt: skip
+            f"trades (each fill counts as one). {_build_text(res)}")  # fmt: skip
     return f"""
 {kraken_intro("signs_study", cov, note)}
 
@@ -300,6 +301,22 @@ Spreads in basis points of the mid, as above (three decimals: one BTC tick is ab
 - {_window(cov)} on two pairs at one venue: enough to measure these rules precisely, not to say
   how they behave on other venues, in other weeks or in a crash.
 """
+
+
+def _build_text(res: dict[str, Any]) -> str:
+    """What building the tape found: checks, drops and timestamp repairs, from its counts."""
+    st = {s.split("/")[0]: res["symbols"][s]["build"] for s in res["symbols"]}
+    msgs = sum(int(v["verified"]) for v in st.values())
+    bad = sum(int(v["mismatched"]) for v in st.values())
+    drop = " and ".join(f"{int(v['dropped_trades'])} ({s})" for s, v in st.items())
+    fix = " and ".join(f"{int(v['ts_repairs']):,} ({s})" for s, v in st.items())
+    most = max(float(v["max_repair_ms"]) for v in st.values())
+    return (
+        f"Building the tape checked {msgs:,} book messages against Kraken's checksum again "
+        f"({bad} mismatched), dropped {drop} trades that arrived while a book was being "
+        f"resynced, and raised {fix} exchange timestamps that were earlier than the one "
+        f"before, by at most {most * 1000:.0f} microseconds."
+    )
 
 
 def _halves(b: dict[str, Any], e: dict[str, Any]) -> str:

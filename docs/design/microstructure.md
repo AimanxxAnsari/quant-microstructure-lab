@@ -32,7 +32,8 @@ Every study runs on either source: `--source itch` (the default, one Nasdaq ITCH
   trades left out), mid change in ticks between the quotes prevailing at the edges, and mean
   depth.
 - `ols`, `window_fits`: least squares with classical standard errors, one fit per window with
-  its mean depth.
+  its mean depth. `hac_se`, `newey_west_lags`: Newey-West errors for the slope across windows
+  (used for the Kraken depth regression, where neighbouring windows move together).
 - Checks: e_n for each kind of change worked by hand; interval sums and mid changes on a
   handmade tape; least squares on known data. ADR-0008.
 

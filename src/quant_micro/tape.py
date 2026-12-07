@@ -37,7 +37,8 @@ class TapeData:
     in arrival order. ``open_ns`` and ``close_ns`` bound the window (ITCH: market hours).
     ``tick``: price units per tick; ``price_scale``: currency per price unit. ``spans``: one
     [start, end) row per session; without it, one session spanning [open_ns, close_ns). A
-    missing ``session`` column means every row is in session 0. ``known_until``: per session,
+    missing ``session`` column means every row is in session 0 (added to a copy of the
+    columns; the caller's dicts are never changed). ``known_until``: per session,
     the time after which its book is unknown (Kraken: the last message before a break); None:
     never (ITCH, whose book runs on past market hours)."""
 
@@ -56,9 +57,11 @@ class TapeData:
             raise DataInputError("tick and price scale must be positive")
         if self.spans is None:
             object.__setattr__(self, "spans", np.array([[self.open_ns, self.close_ns]]))
-        for cols in (self.quotes, self.trades):
+        for name in ("quotes", "trades"):
+            cols: dict[str, np.ndarray] = getattr(self, name)
             if "session" not in cols:
-                cols["session"] = np.zeros(cols["ts"].size, dtype=np.int64)
+                cols = {**cols, "session": np.zeros(cols["ts"].size, dtype=np.int64)}
+                object.__setattr__(self, name, cols)
             s = cols["session"]
             if s.size and (s.min() < 0 or s.max() >= len(self.span_array)):
                 raise DataInputError("a row belongs to a session with no span")

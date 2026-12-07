@@ -105,3 +105,12 @@ def test_nothing_crosses_a_session_break() -> None:
     eff = [2e4 * (10_100 - 10_050) / 10_050, 2e4 * (10_200 - 10_050) / 10_050, sell, sell]
     assert sp["effective"] == pytest.approx(np.mean(eff))
     assert sp["impact_30"] == pytest.approx(0.0)  # trades at 10, 110, 120 only, mids unchanged
+
+
+def test_tape_never_changes_the_callers_columns() -> None:
+    q = {c: np.array([1, 0, 10_000, 5, 10_100, 5][i:i + 1]) for i, c in
+         enumerate(("seq", "ts", "bid", "bid_size", "ask", "ask_size"))}  # fmt: skip
+    t_cols = {c: np.zeros(0, np.int64) for c in ("seq", "ts", "price", "shares", "sign", "hidden")}
+    t = TapeData("X", q, t_cols, 0, 10)
+    assert "session" not in q and "session" not in t_cols
+    assert t.quotes["session"].tolist() == [0] and t.trades["session"].size == 0

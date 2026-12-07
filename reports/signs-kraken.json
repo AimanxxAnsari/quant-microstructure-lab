@@ -168,6 +168,22 @@
           "median_ticks": 7.0
         }
       ],
+      "build": {
+        "symbol": "BTC/USD",
+        "tick": "0.1",
+        "start_ns": 1796162640000000000,
+        "end_ns": 1796407200000000000,
+        "rows": 40777486,
+        "book_messages": 40387632,
+        "snapshots": 14,
+        "verified": 40387632,
+        "mismatched": 0,
+        "skipped_updates": 0,
+        "trades": 789060,
+        "dropped_trades": 1,
+        "ts_repairs": 28769,
+        "max_repair_ms": 0.01
+      },
       "tick_bps": 0.01889639390666882
     },
     "ETH/USD": {
@@ -336,6 +352,22 @@
           "median_ticks": 16.0
         }
       ],
+      "build": {
+        "symbol": "ETH/USD",
+        "tick": "0.01",
+        "start_ns": 1796162640000000000,
+        "end_ns": 1796407200000000000,
+        "rows": 64039507,
+        "book_messages": 63907521,
+        "snapshots": 14,
+        "verified": 63907521,
+        "mismatched": 0,
+        "skipped_updates": 0,
+        "trades": 201235,
+        "dropped_trades": 1,
+        "ts_repairs": 4758,
+        "max_repair_ms": 0.004
+      },
       "tick_bps": 0.06306283580960069
     }
   }
