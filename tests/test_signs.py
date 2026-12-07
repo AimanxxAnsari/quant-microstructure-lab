@@ -72,3 +72,36 @@ def test_lagged_quotes_and_spreads_with_known_answers() -> None:
     # time-weighted quoted spread: 0.02 wide on 100.00 for 90 ns, on 100.01 for the last 900 ns
     want = (0.02 / 100.00 * 1e4 * 90 + 0.02 / 100.01 * 1e4 * 900) / 990
     assert signs.quoted_spread_bps(tape) == pytest.approx(want)
+
+
+def _two_sessions() -> TapeData:
+    # session 0 spans [0, 50), session 1 spans [100, 200); its book is known to 50 and 200
+    quotes = [(1, 0, 10_000, 5, 10_100, 5), (5, 100, 10_200, 5, 10_400, 5)]
+    trades = [(2, 10, 10_100, 1, 1, 0), (3, 40, 10_200, 1, 1, 0), (6, 110, 10_200, 1, -1, 0),
+              (7, 120, 10_200, 1, -1, 0)]  # fmt: skip
+    t = _tape(quotes, trades)
+    return TapeData("X", {**t.quotes, "session": np.array([0, 1])},
+                    {**t.trades, "session": np.array([0, 0, 1, 1])}, 0, 200,
+                    spans=np.array([[0, 50], [100, 200]]),
+                    known_until=np.array([50, 200]))  # fmt: skip
+
+
+def test_nothing_crosses_a_session_break() -> None:
+    t = _two_sessions()
+    assert signs.prevailing(t).tolist() == [0, 0, 1, 1]
+    # with a 95 ns lag, the trades of session 1 would see session 0's quote: refused instead
+    assert signs.prevailing(t, 95).tolist() == [-1, -1, -1, -1]
+    # the tick rule starts again: trade 3 is not an uptick from trade 2's price
+    assert signs.tick_rule(t.trades["price"].astype(float)).tolist() == [0, 1, 1, 1]
+    assert signs.tick_rule(t.trades["price"].astype(float), t.trades["session"]).tolist() == [
+        0, 1, 0, 0]  # fmt: skip
+    # quotes stand for 50 and 100 ns: spreads 100 / 10,050 and 200 / 10,300
+    q = 1e4 * (50 * 100 / 10_050 + 100 * 200 / 10_300) / 150
+    assert signs.quoted_spread_bps(t) == pytest.approx(q)
+    assert signs.durations(t).tolist() == [50, 100]
+    # 30 ns after the trade at 40 is past session 0's known book: no impact measured there
+    sp = signs.spreads_bps(t, (30,))
+    sell = -2e4 * (10_200 - 10_300) / 10_300  # sells at 10,200 under a mid of 10,300
+    eff = [2e4 * (10_100 - 10_050) / 10_050, 2e4 * (10_200 - 10_050) / 10_050, sell, sell]
+    assert sp["effective"] == pytest.approx(np.mean(eff))
+    assert sp["impact_30"] == pytest.approx(0.0)  # trades at 10, 110, 120 only, mids unchanged
