@@ -99,6 +99,53 @@ def intervals(tape: TapeData, dt_ns: int) -> Intervals:
 
 
 @dataclass(frozen=True)
+class LevelIntervals:
+    """Multi-level OFI on the same grid as ``intervals``: column m holds level m + 1."""
+
+    end_ns: Array
+    ofi: Array  # (intervals, levels): sum of e^m
+    depth: Array  # (intervals, levels): mean depth at level m over the events in the interval
+    dmid_ticks: Array
+
+
+def level_intervals(tape: TapeData, bins: dict[str, Array], dt_ns: int,
+                    bin_ns: int = 1_000_000_000) -> LevelIntervals:  # fmt: skip
+    """Sum per-level bins (``kraken_tape.load_levels``: session, bin, e1.., d1.., n) into the
+    interval grid of ``dt_ns``. The bins start at each span's start, so an interval is the
+    sum of whole bins; bins past the last whole interval of a span are left out."""
+    if dt_ns <= 0 or dt_ns % bin_ns:
+        raise InvalidParameterError("intervals must be whole numbers of bins")
+    lo, hi, sess = grid(tape, dt_ns)
+    n_lev = sum(1 for c in bins if c.startswith("e"))
+    first = np.searchsorted(sess, np.arange(len(tape.span_array)), side="left")
+    count = np.searchsorted(sess, np.arange(len(tape.span_array)), side="right") - first
+    s, j = bins["session"], bins["bin"] // (dt_ns // bin_ns)
+    ok = (bins["bin"] >= 0) & (j < count[s])
+    k = (first[s] + j)[ok]
+    n = lo.size
+    ofi = np.column_stack([np.bincount(k, weights=bins[f"e{m}"][ok], minlength=n)
+                           for m in range(1, n_lev + 1)])  # fmt: skip
+    cnt = np.bincount(k, weights=bins["n"][ok], minlength=n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        depth = np.column_stack([np.bincount(k, weights=bins[f"d{m}"][ok], minlength=n) / cnt
+                                 for m in range(1, n_lev + 1)])  # fmt: skip
+    m0 = mids(tape, quote_at(tape, lo, sess))
+    m1 = mids(tape, quote_at(tape, hi, sess))
+    return LevelIntervals(hi, ofi, depth, (m1 - m0) / tape.tick)
+
+
+def integrated(li: LevelIntervals, levels: int) -> Intervals:
+    """OFI summed over the best ``levels`` levels with equal weights (Cont, Cucuringu and
+    Zhang weight them by a principal component instead), and depth averaged over the same
+    levels, as ``Intervals`` so the same window fits apply."""
+    if not 1 <= levels <= li.ofi.shape[1]:
+        raise InvalidParameterError("levels out of range")
+    z = np.zeros(li.end_ns.size)
+    return Intervals(li.end_ns, li.ofi[:, :levels].sum(axis=1), z, li.dmid_ticks,
+                     li.depth[:, :levels].mean(axis=1))  # fmt: skip
+
+
+@dataclass(frozen=True)
 class Fit:
     beta: float
     beta_se: float

@@ -19,6 +19,15 @@ arrival order (a later row never goes back in time; the number and size of such 
 kept). A snapshot has no timestamp, so its quote takes the time of the symbol's next
 timestamped message.
 
+Levels: for multi-level order-flow imbalance (Xu, Gould and Howison 2019) the replay also
+adds up, for each of the best ``LEVELS`` levels m, the Cont-Kukanov-Stoikov contribution e^m
+of every book event (the formula applied to the m-th best bid and ask), and the depth
+(bid size + ask size) / 2 at that level after the event, into 1-second bins. Bins start at
+each session's span start, the same origin as the OFI study's interval grid, so 1, 10 and
+60-second intervals are exact sums of bins; an event at time t falls in the bin (a, a + 1 s]
+that holds it, as in ``ofi.intervals``. Level 1 matches the OFI computed from the quotes.
+Storing every level of every event instead would take gigabytes.
+
 Sessions: every book snapshot starts a new session (Kraken sends one on each subscribe, and
 the recorder resubscribes after every reconnect or checksum mismatch). From a book subscribe
 acknowledgement (a new connection) or a checksum mismatch until the next snapshot the book is
@@ -48,6 +57,9 @@ from quant_micro.tape import QUOTE_COLS, TRADE_COLS, TapeData
 
 TICKS = {"BTC/USD": Decimal("0.1"), "ETH/USD": Decimal("0.01")}
 DEPTH = 25
+LEVELS = 10  # levels kept for multi-level OFI
+BIN_NS = 1_000_000_000
+Levels = tuple[tuple[int, float, int, float], ...]  # per level: bid, bid size, ask, ask size
 
 
 def file_stem(symbol: str) -> str:
@@ -113,6 +125,9 @@ class _Replay:
     last_ts: int | None = None
     pending: tuple[int, tuple[int, float, int, float]] | None = None  # snapshot quote, no ts
     top: tuple[int, float, int, float] | None = None
+    prev_levels: Levels | None = None
+    origin: int | None = None  # this session's bin origin (its span start)
+    bins: dict[tuple[int, int], list[float]] = field(default_factory=dict)
 
     def stamp(self, ts: int) -> int:
         """Exchange time made non-decreasing in arrival order."""
@@ -132,6 +147,7 @@ class _Replay:
     def _quote(self, seq: int, ts: int, b: int, bs: float, a: int, as_: float) -> None:
         if not self.stats.spans[self.session][0]:
             self.stats.spans[self.session][0] = ts
+            self.origin = max(ts, self.stats.start_ns)  # the span start, after clipping
         self.quotes.add(seq=seq, ts=ts, bid=b, bid_size=bs, ask=a, ask_size=as_,
                         session=self.session)  # fmt: skip
 
@@ -141,6 +157,31 @@ class _Replay:
         a = (to_ticks(ask[0], self.tick), float(ask[1])) if ask else (0, 0.0)
         return b[0], b[1], a[0], a[1]
 
+    def levels(self) -> Levels:
+        """The best ``LEVELS`` levels each side in ticks (0 where a side has fewer)."""
+        bids = self.book.book.top(Side.BID, LEVELS)
+        asks = self.book.book.top(Side.ASK, LEVELS)
+        out = []
+        for m in range(LEVELS):
+            b = (int(bids[m][0] / self.tick), float(bids[m][1])) if m < len(bids) else (0, 0.0)
+            a = (int(asks[m][0] / self.tick), float(asks[m][1])) if m < len(asks) else (0, 0.0)
+            out.append((b[0], b[1], a[0], a[1]))
+        return tuple(out)
+
+    def add_levels(self, ts: int, lv: Levels) -> None:
+        """Each level's e^m against the previous event, and its depth, into ts's bin."""
+        prev, self.prev_levels = self.prev_levels, lv
+        if prev is None or lv == prev or self.origin is None or ts <= self.origin:
+            return
+        k = (ts - self.origin - 1) // BIN_NS
+        row = self.bins.setdefault((self.session, k), [0.0] * (2 * LEVELS + 1))
+        for m, ((bp, bq, ap, aq), (bp0, bq0, ap0, aq0)) in enumerate(zip(lv, prev, strict=True)):
+            if bp and bp0 and ap and ap0:  # a missing level carries no queue
+                row[m] += ((bp >= bp0) * bq - (bp <= bp0) * bq0
+                           - (ap <= ap0) * aq + (ap >= ap0) * aq0)  # fmt: skip
+            row[LEVELS + m] += (bq + aq) / 2
+        row[-1] += 1
+
     def on_book(self, seq: int, msg: kraken.BookMessage) -> None:
         self.stats.book_messages += 1
         if msg.kind == "snapshot":
@@ -148,6 +189,7 @@ class _Replay:
             self.session += 1
             self.stats.spans.append([0, 0])
             self.trusted, self.top, self.pending = True, None, None
+            self.prev_levels, self.origin = None, None
         elif not self.trusted:
             self.stats.skipped_updates += 1
             return
@@ -162,13 +204,15 @@ class _Replay:
             self.trusted = False  # the recorder resubscribed; wait for its snapshot
             return
         top = self.best()
+        lv = self.levels()
         if msg.exchange_ns is None:  # a snapshot: its quote waits for the next timestamp
-            self.pending, self.top = (seq, top), top
+            self.pending, self.top, self.prev_levels = (seq, top), top, lv
             return
         ts = self.stamp(msg.exchange_ns)
         if top != self.top:
             self.top = top
             self._quote(seq, ts, *top)
+        self.add_levels(ts, lv)
 
     def on_trade(self, seq: int, t: dict[str, Any]) -> None:
         self.stats.trades += 1
@@ -232,6 +276,27 @@ def _clip_spans(stats: BuildStats) -> None:
             span[0] = span[1] = 0
 
 
+def levels_table(r: _Replay) -> pa.Table:
+    """The bins as columns: session, bin, e1..eM, d1..dM (depth sums), n (events)."""
+    keys = sorted(r.bins)
+    vals = np.array([r.bins[k] for k in keys], dtype=float).reshape(-1, 2 * LEVELS + 1)
+    cols: dict[str, np.ndarray] = {
+        "session": np.array([k[0] for k in keys], dtype=np.int64),
+        "bin": np.array([k[1] for k in keys], dtype=np.int64),
+    }
+    for m in range(LEVELS):
+        cols[f"e{m + 1}"] = vals[:, m]
+        cols[f"d{m + 1}"] = vals[:, LEVELS + m]
+    cols["n"] = vals[:, -1]
+    return pa.table(cols)
+
+
+def load_levels(out: Path, symbol: str) -> dict[str, np.ndarray]:
+    """The level bins of a built tape (``levels_table``'s columns)."""
+    t = pq.read_table(out / f"{file_stem(symbol)}_levels.parquet")
+    return {c: t[c].to_numpy() for c in t.column_names}
+
+
 def build(raw: Path, symbol: str, start_ns: int, end_ns: int, out: Path) -> BuildStats:
     """Replay and write ``<out>/<SYM>_quotes.parquet``, ``_trades.parquet`` and ``_meta.json``."""
     r = replay(raw, symbol, start_ns, end_ns)
@@ -239,6 +304,7 @@ def build(raw: Path, symbol: str, start_ns: int, end_ns: int, out: Path) -> Buil
     stem = file_stem(symbol)
     pq.write_table(r.quotes.table(), out / f"{stem}_quotes.parquet", compression="zstd")
     pq.write_table(r.trades.table(), out / f"{stem}_trades.parquet", compression="zstd")
+    pq.write_table(levels_table(r), out / f"{stem}_levels.parquet", compression="zstd")
     (out / f"{stem}_meta.json").write_text(json.dumps(asdict(r.stats), indent=2) + "\n")
     return r.stats
 

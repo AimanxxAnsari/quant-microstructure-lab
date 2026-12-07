@@ -144,3 +144,27 @@ def test_off_grid_price_in_the_book_is_refused(tmp_path: Path) -> None:
     sink.flush()
     with pytest.raises(DataInputError):
         KT.replay(tmp_path / "raw", "BTC/USD", T0 - S, T0 + S)
+
+
+def _lv(*levels: tuple[int, float, int, float]) -> KT.Levels:
+    pad = [(0, 0.0, 0, 0.0)] * (KT.LEVELS - len(levels))
+    return tuple(list(levels) + pad)
+
+
+def test_level_bins_by_hand() -> None:
+    r = KT._Replay("BTC/USD", Decimal("0.1"), KT.BuildStats("BTC/USD", "0.1", 0, 10 * S),
+                   kraken.KrakenBook("BTC/USD", KT.DEPTH))  # fmt: skip
+    r.session, r.origin = 0, 1_000
+    r.prev_levels = _lv((100, 5.0, 101, 7.0), (99, 2.0, 102, 1.0))
+    # level 1: bid queue grows by 3 (+3); level 2: ask queue grows by 4 (-4)
+    r.add_levels(1_500, _lv((100, 8.0, 101, 7.0), (99, 2.0, 102, 5.0)))
+    # one second later: level 1 bid falls (-8, the old queue left); level 2 unchanged (0)
+    r.add_levels(1_000 + S + 1, _lv((99, 2.0, 101, 7.0), (99, 2.0, 102, 5.0)))
+    r.add_levels(1_000 + S + 2, _lv((99, 2.0, 101, 7.0), (99, 2.0, 102, 5.0)))  # no change
+    r.add_levels(1_000, _lv((99, 3.0, 101, 7.0), (99, 2.0, 102, 5.0)))  # at the origin: out
+    b0, b1 = r.bins[(0, 0)], r.bins[(0, 1)]
+    assert (b0[0], b0[1], b0[-1]) == (3.0, -4.0, 1.0)
+    assert (b0[KT.LEVELS], b0[KT.LEVELS + 1]) == (7.5, 3.5)  # depths after the event
+    # level 2 after the bid fell: the old level 1 (99 x 2) is now level 1, level 2 is 99 x 2
+    assert (b1[0], b1[1], b1[-1]) == (-8.0, 0.0, 1.0)
+    assert set(r.bins) == {(0, 0), (0, 1)}

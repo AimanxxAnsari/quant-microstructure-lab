@@ -90,3 +90,24 @@ def test_newey_west_errors() -> None:
     assert ofi.newey_west_lags(132) == 4 and ofi.newey_west_lags(13) == 2
     with pytest.raises(InvalidParameterError):
         ofi.hac_se(x, y, -1)
+
+
+def test_level_bins_sum_into_the_interval_grid() -> None:
+    # one session spanning [0, 40); bins of 10 ns, intervals of 20 ns: (0, 20], (20, 40]
+    quotes = [(1, 0, 10_000, 5, 10_100, 5), (2, 25, 10_100, 5, 10_200, 5)]
+    t = _tape(quotes, [])
+    t = type(t)(t.symbol, t.quotes, t.trades, 0, 40)
+    bins = {"session": np.array([0, 0, 0, 0]), "bin": np.array([0, 1, 2, 5]),
+            "e1": np.array([1.0, 2.0, 4.0, 9.0]), "e2": np.array([-1.0, 0.0, 3.0, 9.0]),
+            "d1": np.array([10.0, 30.0, 8.0, 9.0]), "d2": np.array([2.0, 2.0, 2.0, 9.0]),
+            "n": np.array([1.0, 3.0, 2.0, 9.0])}  # fmt: skip
+    li = ofi.level_intervals(t, bins, 20, bin_ns=10)
+    assert li.end_ns.tolist() == [20, 40]
+    assert li.ofi.tolist() == [[3.0, -1.0], [4.0, 3.0]]  # bin 5 lies past the last interval
+    assert li.depth[:, 0].tolist() == [10.0, 4.0]  # (10 + 30) / 4 events, 8 / 2
+    assert li.dmid_ticks.tolist() == [0.0, 1.0]
+    iv = ofi.integrated(li, 2)
+    # level-2 depth is (2 + 2) / 4 = 1 and 2 / 2 = 1, so the two-level means are 5.5 and 2.5
+    assert iv.ofi.tolist() == [2.0, 7.0] and iv.depth.tolist() == [5.5, 2.5]
+    with pytest.raises(InvalidParameterError):
+        ofi.level_intervals(t, bins, 15, bin_ns=10)
