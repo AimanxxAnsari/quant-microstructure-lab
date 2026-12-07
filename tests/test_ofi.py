@@ -72,3 +72,21 @@ def test_intervals_stay_inside_each_session() -> None:
     assert iv.ofi.tolist() == [3.0, 0.0, 0.0, 9.0, 0.0]
     assert iv.dmid_ticks.tolist() == [0.0, 0.0, 0.0, 1.0, 0.0]
     assert iv.trade_imbalance.tolist() == [0.0, 0.0, 0.0, 2.0, 0.0]
+
+
+def test_newey_west_errors() -> None:
+    rng = np.random.default_rng(7)
+    x = rng.normal(size=200)
+    y = 1.0 + 0.5 * x + rng.normal(size=200) * (1 + np.abs(x))
+    f = ofi.ols(x, y)
+    xc = x - x.mean()
+    e = y - f.alpha - f.beta * x
+    white = np.sqrt(np.sum(xc**2 * e**2)) / np.sum(xc**2)
+    assert ofi.hac_se(x, y, 0) == pytest.approx(white)  # lag 0 is White's error
+    # a slow-moving regressor and error: neighbours move together, so the error must widen
+    z = np.cumsum(rng.normal(size=400)) / 10
+    w = np.cumsum(rng.normal(size=400)) / 10
+    assert ofi.hac_se(z, 0.3 * z + w, 8) > 2 * ofi.ols(z, 0.3 * z + w).beta_se
+    assert ofi.newey_west_lags(132) == 4 and ofi.newey_west_lags(13) == 2
+    with pytest.raises(InvalidParameterError):
+        ofi.hac_se(x, y, -1)

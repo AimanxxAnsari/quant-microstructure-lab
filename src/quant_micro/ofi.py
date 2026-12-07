@@ -124,6 +124,28 @@ def ols(x: Array, y: Array) -> Fit:
     return Fit(beta, se, alpha, r2, int(xs.size))
 
 
+def newey_west_lags(n: int) -> int:
+    """The usual rule of thumb for the Bartlett window: floor(4 (n / 100)^(2/9))."""
+    return int(np.floor(4 * (n / 100) ** (2 / 9)))
+
+
+def hac_se(x: Array, y: Array, lags: int) -> float:
+    """Newey-West standard error of the least-squares slope of y on x (finite pairs, kept in
+    their order): residual products up to ``lags`` apart enter with Bartlett weights
+    1 - l / (lags + 1), so neighbouring observations that move together widen the error.
+    With ``lags = 0`` it is White's heteroskedasticity-robust error."""
+    if lags < 0:
+        raise InvalidParameterError("lags must be non-negative")
+    f = ols(x, y)
+    ok = np.isfinite(x) & np.isfinite(y)
+    xc = x[ok] - x[ok].mean()
+    u = xc * (y[ok] - f.alpha - f.beta * x[ok])
+    s = float(np.sum(u * u))
+    for lag in range(1, min(lags, u.size - 1) + 1):
+        s += 2 * (1 - lag / (lags + 1)) * float(np.sum(u[lag:] * u[:-lag]))
+    return float(np.sqrt(max(s, 0.0)) / np.sum(xc**2))
+
+
 def window_fits(iv: Intervals, open_ns: int, window_ns: int,
                 regressor: str = "ofi") -> list[tuple[Fit, float]]:  # fmt: skip
     """One fit per window (e.g. 30 minutes), with the window's mean depth."""
