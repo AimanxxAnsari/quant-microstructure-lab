@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken
 
 install:
 	uv sync --all-groups
@@ -18,26 +18,29 @@ typecheck:
 record:
 	uv run python -m quant_micro.recorder
 
+# make signs SOURCE=kraken runs a study on the Kraken tape instead of the ITCH day
+SRC = $(if $(SOURCE),--source $(SOURCE))
+
 quality:
 	uv run python -m quant_micro.studies.quality_study $(if $(UNTIL),--until $(UNTIL))
 
 signs:
-	uv run python -m quant_micro.studies.signs_study
+	uv run python -m quant_micro.studies.signs_study $(SRC)
 
 ofi:
-	uv run python -m quant_micro.studies.ofi_study
+	uv run python -m quant_micro.studies.ofi_study $(SRC)
 
 microprice:
-	uv run python -m quant_micro.studies.microprice_study
+	uv run python -m quant_micro.studies.microprice_study $(SRC)
 
 impact:
-	uv run python -m quant_micro.studies.impact_study
+	uv run python -m quant_micro.studies.impact_study $(SRC)
 
 volatility:
-	uv run python -m quant_micro.studies.volatility_study
+	uv run python -m quant_micro.studies.volatility_study $(SRC)
 
 seasonality:
-	uv run python -m quant_micro.studies.seasonality_study
+	uv run python -m quant_micro.studies.seasonality_study $(SRC)
 
 ITCH_URL = https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/07302019.NASDAQ_ITCH50.gz
 
@@ -47,3 +50,9 @@ itch:
 	gzip -t data/itch/07302019.NASDAQ_ITCH50.gz
 
 h2: signs ofi microprice impact volatility seasonality
+
+kraken-tape:
+	uv run python -m quant_micro.studies.sources
+
+h2-kraken: kraken-tape
+	$(MAKE) h2 SOURCE=kraken

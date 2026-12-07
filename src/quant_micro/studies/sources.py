@@ -51,13 +51,13 @@ class Source:
             tape.extract(repo / "data" / "itch" / f"{ITCH_DAY}.NASDAQ_ITCH50.gz", self.symbols,
                          self.tape_dir(repo))  # fmt: skip
             return tape.load(self.tape_dir(repo), symbol)
-        missing = [s for s in self.symbols if not self._built(repo, s)]
+        missing = [s for s in self.symbols if not self.built(repo, s)]
         if missing:
             raise FileNotFoundError(f"no Kraken tape for {', '.join(missing)}: run "
                                     "make kraken-tape first")  # fmt: skip
         return kraken_tape.load(self.tape_dir(repo), symbol)
 
-    def _built(self, repo: Path, symbol: str) -> bool:
+    def built(self, repo: Path, symbol: str) -> bool:
         stem = kraken_tape.file_stem(symbol)
         return (self.tape_dir(repo) / f"{stem}_meta.json").exists()
 
@@ -107,9 +107,13 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Build the cached Kraken tape.")
     ap.add_argument("--data", type=Path, default=REPO / "data" / "raw")
     ap.add_argument("--symbol", choices=KRAKEN_SYMBOLS, help="one symbol (default: both)")
+    ap.add_argument("--force", action="store_true", help="rebuild a tape that already exists")
     args = ap.parse_args(argv)
     out = KRAKEN.tape_dir(REPO)
     for sym in [args.symbol] if args.symbol else KRAKEN_SYMBOLS:
+        if KRAKEN.built(REPO, sym) and not args.force:
+            print(f"{sym}: tape already built in {out} (--force to rebuild)")
+            continue
         st = kraken_tape.build(args.data, sym, utc_ns(KRAKEN_START), utc_ns(KRAKEN_END), out)
         print(f"{sym}: {st.book_messages:,} book messages ({st.mismatched} mismatched), "
               f"{st.trades:,} trades ({st.dropped_trades} dropped), "
