@@ -36,5 +36,9 @@ every study; `make kraken-tape`, `make h2-kraken`.
 - Results, with the comparison to the ITCH day, are in the README and `docs/projects/h2.md`.
 - The microprice on crypto needs a wider state space (spreads beyond two ticks, larger
   moves) before it says anything; left for later.
-- Standard errors in the OFI depth regression treat neighbouring 30-minute windows as
-  independent, so they are too narrow.
+- The OFI depth regression on Kraken uses Newey-West errors (4 lags over 132 windows), since
+  neighbouring 30-minute windows move together; the ITCH result keeps its classical errors
+  as published (13 windows are too few for a useful HAC estimate), with the HAC value in
+  `reports/ofi.json`.
+- The tape build's counts (checksums, dropped trades, timestamp repairs) are shown in the
+  README, not only in the build's metadata.
