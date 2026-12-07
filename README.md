@@ -123,6 +123,11 @@ uncertainty is larger, more so at long horizons; this is one day).
   AAPL: negative at 0.1 s, 1 s, 5 s, 30 s; MSFT: negative at every horizon to 300 s.
 <!-- SIGNS:END -->
 
+#### On crypto (Kraken)
+
+<!-- SIGNS_KRAKEN:START -->
+<!-- SIGNS_KRAKEN:END -->
+
 ### Order-flow imbalance
 
 <!-- OFI:START -->
@@ -161,6 +166,11 @@ OFI over an interval is their sum, and $\Delta P = \alpha + \beta\,\text{OFI} + 
   1.6 and 3.0 standard errors away: AAPL is consistent with it; for MSFT impact fell faster than one over depth. Thirteen
   windows on one day; not a test of the paper.
 <!-- OFI:END -->
+
+#### On crypto (Kraken)
+
+<!-- OFI_KRAKEN:START -->
+<!-- OFI_KRAKEN:END -->
 
 ### Microprice
 
@@ -209,6 +219,11 @@ folds; 0 means no better than the mid itself, negative means worse):
   signal. One day, two stocks; samples overlap, so no standard errors are given.
 <!-- MICROPRICE:END -->
 
+#### On crypto (Kraken)
+
+<!-- MICROPRICE_KRAKEN:START -->
+<!-- MICROPRICE_KRAKEN:END -->
+
 ### Price impact
 
 <!-- IMPACT:START -->
@@ -244,6 +259,11 @@ C(\ell) = \operatorname{Corr}(\varepsilon_n, \varepsilon_{n+\ell})
   0.5). This is the impact of single orders; anonymous data cannot link orders into
   metaorders, so the square-root law for metaorders is not tested here.
 <!-- IMPACT:END -->
+
+#### On crypto (Kraken)
+
+<!-- IMPACT_KRAKEN:START -->
+<!-- IMPACT_KRAKEN:END -->
 
 ### Realised volatility and the Epps effect
 
@@ -306,6 +326,11 @@ AAPL-MSFT correlation of mid returns by sampling interval, against Hayashi-Yoshi
   delayed reactions, not only from observing the stocks at different moments.
 <!-- VOLATILITY:END -->
 
+#### On crypto (Kraken)
+
+<!-- VOLATILITY_KRAKEN:START -->
+<!-- VOLATILITY_KRAKEN:END -->
+
 ### Intraday patterns
 
 <!-- SEASONALITY:START -->
@@ -341,6 +366,11 @@ multiples of the median of the buckets between them.
   not generalise. Apple reported quarterly results after the close that day, which may have
   added to AAPL's late trading.
 <!-- SEASONALITY:END -->
+
+#### On crypto (Kraken)
+
+<!-- SEASONALITY_KRAKEN:START -->
+<!-- SEASONALITY_KRAKEN:END -->
 
 ## Data sources and terms
 

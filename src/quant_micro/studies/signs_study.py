@@ -47,6 +47,17 @@ def one_tick_share(t: TapeData) -> float:
     return float(dur[one].sum() / dur[two].sum())
 
 
+def at_touch(t: TapeData, hours: np.ndarray) -> float:
+    """Share of trades with a true sign filled at the prevailing best price on their side
+    (the rest walked the book or traded inside the spread)."""
+    tr = t.trades
+    i = signs.prevailing(t)[hours]
+    ok = (i >= 0) & (tr["sign"][hours] != 0)
+    j = np.maximum(i, 0)
+    best = np.where(tr["sign"][hours] > 0, t.quotes["ask"][j], t.quotes["bid"][j])
+    return float(np.mean((tr["price"][hours] == best)[ok]))
+
+
 def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
     out: dict[str, Any] = {"day": source.window, "source": source.key, "symbols": {}}
     for sym in source.symbols:
@@ -67,6 +78,7 @@ def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
             "hidden": int(t.trades["hidden"][hours].sum()), "accuracy": by_lag,
             "quoted_spread_bps": signs.quoted_spread_bps(t), "spreads_bps": sp,
             "one_tick_share": one_tick_share(t), "coverage": coverage(t),
+            "at_touch": at_touch(t, hours),
             "tick_bps": float(1e4 * t.tick / np.median(t.quotes["bid"] + t.quotes["ask"]) * 2),
         }  # fmt: skip
     return out
@@ -217,38 +229,39 @@ def _pair3(sp: dict[str, float], h: float) -> str:
     return f"{sp[f'realised_{k}']:+.3f} / {sp[f'impact_{k}']:.3f} +- {sp[f'impact_se_{k}']:.3f}"
 
 
-def _drop(acc: dict[str, Any], rule: str) -> float:
-    return 100 * float(acc["0"][rule]["correct"] - acc["1000"][rule]["correct"])
-
-
 def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str:
     """The Kraken section; compares with the ITCH results in ``itch`` where given."""
     b, e = res["symbols"]["BTC/USD"], res["symbols"]["ETH/USD"]
     acc_table, sp_table = _tables(res)
     lr0 = [100 * s["accuracy"]["0"]["Lee-Ready"]["correct"] for s in (b, e)]
     lr1 = [100 * s["accuracy"]["1000"]["Lee-Ready"]["correct"] for s in (b, e)]
-    qr1 = [100 * s["accuracy"]["1000"]["quote"]["correct"] for s in (b, e)]
     tk = [100 * s["accuracy"]["0"]["tick"]["correct"] for s in (b, e)]
     one = [100 * s["one_tick_share"] for s in (b, e)]
     ticks = [s["quoted_spread_bps"] / s["tick_bps"] for s in (b, e)]
+    wrong = [s["accuracy"]["0"]["Lee-Ready"]["trades"]
+             * (1 - s["accuracy"]["0"]["Lee-Ready"]["correct"]) for s in (b, e)]  # fmt: skip
+    touch = [100 * s["at_touch"] for s in (b, e)]
+    q = [s["quoted_spread_bps"] for s in (b, e)]
+    eff = [s["spreads_bps"]["effective"] for s in (b, e)]
     lines = [
         f"- With the quote taken exactly (by arrival order: Kraken sends each trade just "
-        f"before the book update it causes) Lee-Ready is right on {lr0[0]:.1f}% (BTC) and "
-        f"{lr0[1]:.1f}% (ETH) of trades. The spread was one tick for {one[0]:.1f}% and "
-        f"{one[1]:.1f}% of the time, so a trade at the bid or the ask is easy to place. "
-        f"The tick rule, which ignores quotes, gets {tk[0]:.1f}% and {tk[1]:.1f}%.",
-        f"- With quotes lagged by a second, Lee-Ready falls to {lr1[0]:.1f}% and {lr1[1]:.1f}% "
-        f"(the quote rule alone {qr1[0]:.1f}% and {qr1[1]:.1f}%)"
-        + _vs_itch_lag(itch, (b, e))
+        f"before the book update it causes) Lee-Ready is right on {lr0[0]:.2f}% (BTC) and "
+        f"{lr0[1]:.2f}% (ETH) of trades ({wrong[0]:.0f} and {wrong[1]:.0f} wrong), and the "
+        f"tick rule, which ignores quotes, on {tk[0]:.1f}% and {tk[1]:.1f}%. With quotes "
+        f"lagged by a second Lee-Ready falls to {lr1[0]:.1f}% and {lr1[1]:.1f}%"
+        + _vs_itch_lag(itch)
         + ".",
+        f"- The spread was a single tick {one[0]:.1f}% (BTC) and {one[1]:.1f}% (ETH) of the "
+        f"time. Its time-weighted mean, {q[0]:.3f} and {q[1]:.3f} bps ({ticks[0]:.1f} and "
+        f"{ticks[1]:.1f} ticks), is pulled up by short spells when the book is thin"
+        + _vs_itch_spread(itch)
+        + ".",
+        f"- Only {touch[0]:.0f}% (BTC) and {touch[1]:.0f}% (ETH) of fills happen at the best "
+        f"price; the rest are parts of orders that walk the book, so the effective spread "
+        f"({eff[0]:.3f} and {eff[1]:.3f} bps) is many times the quoted one. The realised "
+        f"spread was {_negative(res, 'BTC/USD')}; {_negative(res, 'ETH/USD')}: where it is "
+        "negative, liquidity providers lost to the takers on average at that horizon.",
     ]
-    q = [s["quoted_spread_bps"] for s in (b, e)]
-    lines.append(
-        f"- The quoted spread is {q[0]:.3f} bps (BTC) and {q[1]:.3f} bps (ETH), "
-        f"{ticks[0]:.2f} and {ticks[1]:.2f} ticks on average"
-        + _vs_itch_spread(itch, q)
-        + f". The realised spread was {_negative(res, 'BTC/USD')}; {_negative(res, 'ETH/USD')}."
-    )
     fig = plotting.picture_md("reports/figures/signs-kraken.png", "Trade signs, Kraken")
     n = ", ".join(
         f"{s.split('/')[0]} {res['symbols'][s]['with_true_sign']:,}" for s in res["symbols"]
@@ -274,25 +287,18 @@ Spreads in basis points of the mid, as above (three decimals: one BTC tick is ab
 """
 
 
-def _vs_itch_lag(itch: dict[str, Any] | None, syms: tuple[dict[str, Any], ...]) -> str:
+def _vs_itch_lag(itch: dict[str, Any] | None) -> str:
     if itch is None:
         return ""
     lr1 = [100 * s["accuracy"]["1000"]["Lee-Ready"]["correct"] for s in itch["symbols"].values()]
-    drop = [_drop(s["accuracy"], "Lee-Ready") for s in syms]
-    return (
-        f", a loss of {min(drop):.1f} to {max(drop):.1f} points against "
-        f"{min(lr1):.1f} to {max(lr1):.1f}% for the ITCH stocks at the same lag"
-    )
+    return f" (AAPL and MSFT: {min(lr1):.1f} to {max(lr1):.1f}% at the same lag)"
 
 
-def _vs_itch_spread(itch: dict[str, Any] | None, q: list[float]) -> str:
+def _vs_itch_spread(itch: dict[str, Any] | None) -> str:
     if itch is None:
         return ""
     iq = [s["quoted_spread_bps"] for s in itch["symbols"].values()]
-    return (
-        f", against {min(iq):.2f} to {max(iq):.2f} bps for AAPL and MSFT: "
-        f"{min(iq) / max(q):.0f} to {max(iq) / min(q):.0f} times narrower in relative terms"
-    )
+    return f"; AAPL and MSFT quoted {min(iq):.2f} to {max(iq):.2f} bps"
 
 
 def run(repo: Path, source: Source = ITCH) -> dict[str, Any]:
