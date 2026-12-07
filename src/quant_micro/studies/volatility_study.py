@@ -427,6 +427,10 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
   {ratio[names[1]]:.2f} ({names[1]}) times the two-scale volatility. The noise bound is
   {noise[names[0]]:.3f} and {noise[names[1]]:.3f} bps, or {ticks[0]:.1f} and {ticks[1]:.1f}
   ticks (AAPL and MSFT: {_itch_noise(itch)}).
+- Trade prices sampled at every fill give {_trade_ratio(res, syms[0]):.2f} ({names[0]}) and
+  {_trade_ratio(res, syms[1]):.2f} ({names[1]}) times the two-scale volatility of the mid: fills
+  that bounce between the bid and the ask, and fills deep in the book, add variance that is not
+  in the price.
 - Volatility sampled at 5 minutes is {S_[syms[0]]["mid"]["vol_daily"][STEPS_S.index(300.0)]:.2f}%
   ({names[0]}) and {S_[syms[1]]["mid"]["vol_daily"][STEPS_S.index(300.0)]:.2f}% ({names[1]}) a
   day over these {_window(cov)}.
@@ -467,6 +471,11 @@ def _sig_text(sig: dict[str, float]) -> str:
         f"Volatility sampled at 1 s is {parts} times that at 5 minutes: no clear rise at "
         "fine sampling."
     )
+
+
+def _trade_ratio(res: dict[str, Any], sym: str) -> float:
+    s = res["symbols"][sym]
+    return float(s["trade"]["tick_vol_daily"] / s["mid"]["tsrv_vol_daily"])
 
 
 def _hy_text(hy: float, at10: float) -> str:

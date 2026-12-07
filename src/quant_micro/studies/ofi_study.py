@@ -115,7 +115,12 @@ def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
     ax3.set_yscale("log")
     ax3.set_xlabel(f"mean depth at the best quotes ({unit})")
     ax3.set_ylabel(f"slope (ticks per {unit[:-1]})")
-    plotting.title(ax3, "Deeper book, smaller impact", "dotted: slope -1 (the paper)", t)
+    plotting.title(
+        ax3,
+        "Deeper book, smaller impact" if unit == "shares" else "Slope against depth",
+        "dotted: slope -1 (the paper)",
+        t,
+    )
     plotting.legend_top(ax3, t=t, loc="upper right")
     fig.tight_layout()
     return fig
@@ -210,8 +215,13 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
             return "too uncertain to tell -1 from 0"
         if away[sym] < 2:
             return "consistent with the paper's -1"
-        side = "steeper" if ds[sym]["slope"] < -1 else "flatter"
-        return f"{away[sym]:.1f} standard errors {side} than -1"
+        if ds[sym]["slope"] < -1:
+            return f"{away[sym]:.1f} standard errors steeper than -1"
+        if zero:
+            return "no fall with depth at all: within two standard errors of 0"
+        if ds[sym]["slope"] > 0:
+            return "the slope rises with depth, the opposite of the paper"
+        return f"{away[sym]:.1f} standard errors flatter than -1"
 
     cov = {s: res["symbols"][s]["coverage"] for s in syms}
     fig = plotting.picture_md("reports/figures/ofi-kraken.png", "Order-flow imbalance, Kraken")
@@ -228,8 +238,9 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
   {ds[b]["slope"]:.2f} +- {ds[b]["se"]:.2f} (BTC, {verdict(b)}) and
   {ds[e]["slope"]:.2f} +- {ds[e]["se"]:.2f} (ETH, {verdict(e)}). The errors are classical and
   windows next to each other are not independent, so these intervals are too narrow.
-- {_window(cov)} of one venue in one week: it cannot say whether the fit holds in a crash or
-  on venues with other fee schedules.
+- Depth here is the size at the best price only, and on these books the next level is often
+  far away, so it may measure the cost of a move badly. {_window(cov)} of one venue in one
+  week cannot say whether any of this holds elsewhere.
 """
 
 

@@ -47,6 +47,23 @@ def one_tick_share(t: TapeData) -> float:
     return float(dur[one].sum() / dur[two].sum())
 
 
+def spread_by_half(t: TapeData) -> list[dict[str, float]]:
+    """For the first and second half of the window: the share of time at one tick and the
+    time-weighted median spread in ticks (two-sided quotes)."""
+    q = t.quotes
+    dur = signs.durations(t).astype(float)
+    two = (q["bid"] > 0) & (q["ask"] > 0) & (dur > 0)
+    half = (t.open_ns + t.close_ns) // 2
+    out = []
+    for sel in (q["ts"] < half, q["ts"] >= half):
+        m = two & sel
+        sp, w = (q["ask"] - q["bid"])[m] / t.tick, dur[m]
+        o = np.argsort(sp, kind="stable")
+        med = float(sp[o][np.searchsorted(np.cumsum(w[o]) / w.sum(), 0.5)])
+        out.append({"one_tick": float(w[sp == 1].sum() / w.sum()), "median_ticks": med})
+    return out
+
+
 def at_touch(t: TapeData, hours: np.ndarray) -> float:
     """Share of trades with a true sign filled at the prevailing best price on their side
     (the rest walked the book or traded inside the spread)."""
@@ -78,7 +95,7 @@ def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
             "hidden": int(t.trades["hidden"][hours].sum()), "accuracy": by_lag,
             "quoted_spread_bps": signs.quoted_spread_bps(t), "spreads_bps": sp,
             "one_tick_share": one_tick_share(t), "coverage": coverage(t),
-            "at_touch": at_touch(t, hours),
+            "at_touch": at_touch(t, hours), "by_half": spread_by_half(t),
             "tick_bps": float(1e4 * t.tick / np.median(t.quotes["bid"] + t.quotes["ask"]) * 2),
         }  # fmt: skip
     return out
@@ -252,10 +269,8 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
         + _vs_itch_lag(itch)
         + ".",
         f"- The spread was a single tick {one[0]:.1f}% (BTC) and {one[1]:.1f}% (ETH) of the "
-        f"time. Its time-weighted mean, {q[0]:.3f} and {q[1]:.3f} bps ({ticks[0]:.1f} and "
-        f"{ticks[1]:.1f} ticks), is pulled up by short spells when the book is thin"
-        + _vs_itch_spread(itch)
-        + ".",
+        f"time, with a time-weighted mean of {q[0]:.3f} and {q[1]:.3f} bps ({ticks[0]:.1f} and "
+        f"{ticks[1]:.1f} ticks)" + _vs_itch_spread(itch) + ". " + _halves(b, e),
         f"- Only {touch[0]:.0f}% (BTC) and {touch[1]:.0f}% (ETH) of fills happen at the best "
         f"price; the rest are parts of orders that walk the book, so the effective spread "
         f"({eff[0]:.3f} and {eff[1]:.3f} bps) is many times the quoted one. The realised "
@@ -285,6 +300,23 @@ Spreads in basis points of the mid, as above (three decimals: one BTC tick is ab
 - {_window(cov)} on two pairs at one venue: enough to measure these rules precisely, not to say
   how they behave on other venues, in other weeks or in a crash.
 """
+
+
+def _halves(b: dict[str, Any], e: dict[str, Any]) -> str:
+    """How the spread differs between the two halves of the window."""
+    h = [[100 * x["one_tick"] for x in s["by_half"]] for s in (b, e)]
+    m = [[x["median_ticks"] for x in s["by_half"]] for s in (b, e)]
+    text = (f"In the first half of the window it was one tick {h[0][0]:.0f}% (BTC) and "
+            f"{h[1][0]:.0f}% (ETH) of the time, in the second half {h[0][1]:.0f}% and "
+            f"{h[1][1]:.0f}%, with median spreads of {m[0][0]:.0f} and {m[1][0]:.0f} ticks, "
+            f"then {m[0][1]:.0f} and {m[1][1]:.0f}.")  # fmt: skip
+    if min(h[0][0] - h[0][1], h[1][0] - h[1][1]) > 20:
+        text += (
+            " The books widened for long stretches from about the middle of the window "
+            "on; every message still matched Kraken's checksum, so this is the book Kraken "
+            "published, and the recording cannot say why."
+        )
+    return text
 
 
 def _vs_itch_lag(itch: dict[str, Any] | None) -> str:

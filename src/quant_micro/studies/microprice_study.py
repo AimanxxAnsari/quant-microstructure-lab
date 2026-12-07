@@ -265,7 +265,7 @@ def _bias(res: dict[str, Any]) -> str:
     tail = (" Almost every move of the mid leaves that state space: it jumps more than a tick "
             "or leaves the spread wider than two. Fitted on the few moves that remain, the "
             "microprice is pulled towards the mid, so this is not a fair test of it on these "
-            "books; a state space with wider spreads and larger moves would be. "
+            "books; a state space with wider spreads and larger moves would be."
             if biased else "")  # fmt: skip
     return "The paper's state space (spreads of 1 and 2 ticks, moves of at most one) keeps " + (
         "; ".join(parts) + "." + tail

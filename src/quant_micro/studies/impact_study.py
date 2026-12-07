@@ -108,7 +108,8 @@ def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
     ax3.set_yscale("log")
     ax3.set_xlabel(f"order size ({'coins' if crypto else 'shares'}, bucket mean)")
     ax3.set_ylabel("one-order response R(1 | v) (ticks)")
-    plotting.title(ax3, "Impact grows slowly with order size",
+    plotting.title(ax3, "One-order impact against size" if crypto else
+                   "Impact grows slowly with order size",
                    "lines: power law; bars: about 2 standard errors", t)  # fmt: skip
     plotting.legend_top(ax3, t=t, loc="upper left")
     fig.tight_layout()
@@ -233,8 +234,8 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
   order moves the mid {S[b]["response_bps"]["r"][0]:.3f} and {S[e]["response_bps"]["r"][0]:.3f}
   bps its way ({S[b]["response"]["r"][0]:.2f} and {S[e]["response"]["r"][0]:.2f} ticks), and
   by {LAGS[k]} orders the move is {grow[b]:.1f} and {grow[e]:.1f} times that.
-- Order signs stay above the noise floor until lag {first_below[b]} (BTC) and
-  {first_below[e]} (ETH); over lags {GAMMA_RANGE[0]} to {GAMMA_RANGE[1]} {gamma_text}
+- Order signs stay above the noise floor {_floor(first_below[b])} (BTC) and
+  {_floor(first_below[e])} (ETH); over lags {GAMMA_RANGE[0]} to {GAMMA_RANGE[1]} {gamma_text}
   ({g[b]["value"]:.2f} and {g[e]["value"]:.2f}).{comp}
 - The largest orders are {vratio[b]:.0f} (BTC) and {vratio[e]:.0f} (ETH) times the smallest
   and move the mid {ratio[b]:.1f} and {ratio[e]:.1f} times as far: psi
@@ -243,6 +244,12 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
 - {_window(cov)} of one venue: the long-lag response and the decay of impact stay out of reach,
   as on the ITCH day, and one week may not be typical of others.
 """
+
+
+def _floor(lag: int) -> str:
+    if lag >= ACF_LAGS[-1]:
+        return f"at every lag computed, to {ACF_LAGS[-1]}"
+    return f"until lag {lag}"
 
 
 def _psi_text(psi: dict[str, dict[str, float]]) -> str:

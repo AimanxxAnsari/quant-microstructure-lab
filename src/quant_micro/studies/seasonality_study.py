@@ -166,12 +166,15 @@ def _figure_hourly(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
             ax.plot(x, y, marker="o", ms=3, color=t.series[i], lw=1.4, label=sym.split("/")[0])
         ax.set_xticks([0, 6, 12, 18, 24], ["0", "6", "12", "18", "24"])
         ax.set_xlabel("hour of day (UTC)")
-        ax.set_ylim(bottom=0)
+        top = max(np.nanmax(np.array(res["symbols"][s][key], float)
+                            / (np.nanmean(res["symbols"][s][key]) if key in ("depth", "volume")
+                               else 1.0)) for s in res["symbols"])  # fmt: skip
+        ax.set_ylim(0, top * 1.3)  # headroom so the legend sits above the lines
         label = HOURLY_LABELS[key]
         if key in ("depth", "volume"):
             label = label.split(" (")[0].replace(" per hour", "") + " (x its mean)"
         plotting.title(ax, label[0].upper() + label[1:], "shaded: New York stock hours", t)
-        plotting.legend_top(ax, t=t, loc="upper left")
+        plotting.legend_top(ax, ncol=2, t=t, loc="upper left")
     fig.tight_layout()
     return fig
 

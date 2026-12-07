@@ -157,6 +157,17 @@
         "window_hours": 6.499999995418055,
         "sessions": 1
       },
+      "at_touch": 0.9873291571753986,
+      "by_half": [
+        {
+          "one_tick": 0.4871464584827591,
+          "median_ticks": 2.0
+        },
+        {
+          "one_tick": 0.5798150888764796,
+          "median_ticks": 1.0
+        }
+      ],
       "tick_bps": 0.4801690194948622
     },
     "MSFT": {
@@ -314,6 +325,17 @@
         "window_hours": 6.499999995418055,
         "sessions": 1
       },
+      "at_touch": 0.9752201211130512,
+      "by_half": [
+        {
+          "one_tick": 0.7229180868661338,
+          "median_ticks": 1.0
+        },
+        {
+          "one_tick": 0.8451991119116516,
+          "median_ticks": 1.0
+        }
+      ],
       "tick_bps": 0.7111363959607453
     }
   }
