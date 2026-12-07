@@ -80,3 +80,10 @@ def test_nothing_crosses_a_session_break() -> None:
     mixed = mp.States(st.ts, st.mid, st.spread, np.array([0.2, 0.8, 0.2, 0.8, 0.2]), st.session)
     f = mp.fit(mixed, np.ones(5, bool), n_imb=2, n_spread=1)
     assert f.transitions == 3 and f.kept == 1.0
+
+
+def test_kept_share_by_move() -> None:
+    # moves: 0 (kept), +0.5 (kept), +3 (dropped: too big), 0 into a 5-tick spread (dropped)
+    st = mp.States(np.arange(5), np.array([100.0, 100.0, 100.5, 103.5, 103.5]),
+                   np.array([1, 1, 1, 1, 5]), np.full(5, 0.5), np.zeros(5, np.int64))  # fmt: skip
+    assert mp.kept_by_move(st) == (0.5, 0.5)

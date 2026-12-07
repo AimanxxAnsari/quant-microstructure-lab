@@ -175,3 +175,17 @@ def r2(adj: Array, realised: Array) -> float:
     ok = np.isfinite(adj) & np.isfinite(realised)
     a, d = adj[ok], realised[ok]
     return float(1 - np.mean((d - a) ** 2) / np.mean(d**2))
+
+
+def kept_by_move(st: States, n_spread: int = 2) -> tuple[float, float]:
+    """Share of same-session transitions inside the state space (spreads 1 to ``n_spread``
+    at both ends, mid move of at most one tick), among those where the mid moved and those
+    where it did not. A gap between the two means the fit sees a biased sample of moves."""
+    i = np.flatnonzero(st.same_session_next()[:-1])
+    d = st.mid[i + 1] - st.mid[i]
+    ok = ((st.spread[i] >= 1) & (st.spread[i] <= n_spread) & (st.spread[i + 1] >= 1)
+          & (st.spread[i + 1] <= n_spread) & (np.abs(d) <= 1.0 + 1e-9))  # fmt: skip
+    moved = d != 0
+    if not moved.any() or moved.all():
+        raise DataInputError("need transitions with and without a mid move")
+    return float(ok[moved].mean()), float(ok[~moved].mean())
