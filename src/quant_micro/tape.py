@@ -6,8 +6,9 @@ study computes a return, an OFI sum or a lag across two sessions.
 
 * Nasdaq ITCH (this module): one session, whose span is market hours (ns since midnight).
   ``extract`` reads the ITCH file once (about 2.5 minutes for a day) and writes, per symbol,
-  ``<out>/<SYMBOL>_quotes.parquet`` and ``<out>/<SYMBOL>_trades.parquet`` plus ``hours.json``;
-  ``load`` reads them back. Prices stay in Price(4) integers (tick 100).
+  ``<out>/<SYMBOL>_quotes.parquet``, ``_trades.parquet`` and ``_orders.parquet`` (every
+  change to a displayed order, for exact queue positions) plus ``hours.json``; ``load`` and
+  ``load_orders`` read them back. Prices stay in Price(4) integers (tick 100).
 * Kraken (``kraken_tape``): one session per connection, ns since the epoch, prices in ticks.
 
 Everything lives under the git-ignored ``data/``.
@@ -25,7 +26,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from quant_micro.errors import DataInputError
-from quant_micro.itch import Tape, scan
+from quant_micro.itch import ORDER_COLS, Tape, scan
 
 QUOTE_COLS = ("seq", "ts", "bid", "bid_size", "ask", "ask_size")
 TRADE_COLS = ("seq", "ts", "price", "shares", "sign", "hidden")
@@ -105,7 +106,7 @@ def _write(rows: Sequence[tuple[int, ...]], cols: tuple[str, ...], path: Path) -
 
 def extract(itch_path: Path, symbols: tuple[str, ...], out: Path) -> None:
     """Write each symbol's quotes and trades (skips the scan if all files exist)."""
-    files = [out / f"{s}_{k}.parquet" for s in symbols for k in ("quotes", "trades")]
+    files = [out / f"{s}_{k}.parquet" for s in symbols for k in ("quotes", "trades", "orders")]
     if all(f.exists() for f in files) and (out / "hours.json").exists():
         return
     res = scan(itch_path, symbols, tape=True)
@@ -118,6 +119,9 @@ def extract(itch_path: Path, symbols: tuple[str, ...], out: Path) -> None:
         assert tape is not None
         _write(tape.quotes, QUOTE_COLS, out / f"{s}_quotes.parquet")
         _write(tape.trades, TRADE_COLS, out / f"{s}_trades.parquet")
+        pq.write_table(pa.table({c: np.frombuffer(tape.orders[c], dtype=np.int64)
+                                 for c in ORDER_COLS}),
+                       out / f"{s}_orders.parquet", compression="zstd")  # fmt: skip
     (out / "hours.json").write_text(json.dumps({"open_ns": codes["Q"], "close_ns": codes["M"]}))
 
 
@@ -128,3 +132,9 @@ def load(out: Path, symbol: str) -> TapeData:
     return TapeData(symbol, {c: q[c].to_numpy() for c in QUOTE_COLS},
                     {c: t[c].to_numpy() for c in TRADE_COLS}, hours["open_ns"],
                     hours["close_ns"])  # fmt: skip
+
+
+def load_orders(out: Path, symbol: str) -> dict[str, np.ndarray]:
+    """A symbol's order events (``itch.ORDER_COLS``) as numpy arrays, in message order."""
+    t = pq.read_table(out / f"{symbol}_orders.parquet")
+    return {c: t[c].to_numpy() for c in ORDER_COLS}

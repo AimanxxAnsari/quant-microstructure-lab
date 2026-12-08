@@ -134,3 +134,23 @@ def test_bad_files_fail_loudly(tmp_path: Path) -> None:
         f.write((36).to_bytes(2, "big") + b"A" * 10)  # cut off mid-message
     with pytest.raises(DataInputError, match="ends inside a message"):
         scan(path, ("AAPL",))
+
+
+def test_order_events_for_exact_queues(tmp_path: Path) -> None:
+    from quant_micro.itch import ADD, CANCEL, EXEC
+    from quant_micro.tape import extract, load_orders
+
+    msgs = [system("Q", 1), directory(7, "AAPL")]
+    msgs += [add(7, 1, "B", 300, "AAPL", 2_000_000), add(7, 2, "B", 200, "AAPL", 2_000_000)]
+    msgs += [execute(7, 1, 100), cancel(7, 2, 50), replace(7, 2, 5, 80, 2_000_000)]
+    msgs += [execute_price(7, 1, 20, False, 1_999_900), delete(7, 1), system("M", 9)]
+    extract(write(tmp_path / "d.gz", msgs), ("AAPL",), tmp_path / "tape")
+    o = load_orders(tmp_path / "tape", "AAPL")
+    rows = list(zip(o["kind"].tolist(), o["ref"].tolist(), o["shares"].tolist(), strict=True))
+    # adds; an execution; a cancel of 50; the replace removes the remaining 150 and adds order
+    # 5 at the back; a non-printable execution still empties the queue; the delete removes 180
+    assert rows == [(ADD, 1, 300), (ADD, 2, 200), (EXEC, 1, 100), (CANCEL, 2, 50),
+                    (CANCEL, 2, 150), (ADD, 5, 80), (EXEC, 1, 20), (CANCEL, 1, 180)]  # fmt: skip
+    assert set(o["side"].tolist()) == {1} and set(o["price"].tolist()) == {2_000_000}
+    seq = o["seq"].tolist()
+    assert seq[4] == seq[5] and seq == sorted(seq)  # a replace is one message, two events
