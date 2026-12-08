@@ -10,6 +10,7 @@ Design docs describe how each component works. Decision records (in
 | Units, timestamps, prices and data rules | [conventions.md](conventions.md) | all |
 | Order books: the L2 book, Kraken's checksum, Nasdaq ITCH 5.0 | [books.md](books.md) | H1 |
 | Recording: raw storage, the event log, verification while recording, data quality | [recording.md](recording.md) | H1 |
+| Short-horizon prediction: features on a clock grid, walk-forward models, scores | [prediction.md](prediction.md) | H3 |
 | Microstructure statistics: the tape, trade signs, spreads, order-flow imbalance, microprice, price impact, realised volatility, intraday patterns; sessions and the Kraken tape | [microstructure.md](microstructure.md) | H2 |
 
 ## Key decisions and trade-offs
@@ -31,3 +32,4 @@ Design docs describe how each component works. Decision records (in
 | [0013](../decisions/ADR-0013-kraken-only.md) | Record Kraken only: Binance removed (its terms limit use to personal or internal use) | Keeping the Binance code unpublished rejected |
 | [0014](../decisions/ADR-0014-h2-on-kraken.md) | H2 on the Kraken recording: a cached tape in arrival order with exchange times, one session per snapshot, every study on either source | Sorting by receive time and breaking at logged connect events rejected (the wall clock steps back); the microprice's state space kept as in the paper, with its failure on crypto measured |
 | [0015](../decisions/ADR-0015-crypto-microprice-and-multilevel-ofi.md) | For crypto books: a microprice on spread buckets in bps with moves of any size, and multi-level OFI from per-level 1-second bins in the tape | A wider tick state space rejected (thin states); storing every level of every event rejected (gigabytes) |
+| [0016](../decisions/ADR-0016-short-horizon-prediction.md) | H3 prediction: a 100 ms clock grid of H2 features without look-ahead, least squares, logistic regression and LightGBM, expanding walk-forward with purged targets | Event-time sampling rejected (latency is in ms); shuffled cross-validation rejected (leaks the future); no deep model on this little data |
