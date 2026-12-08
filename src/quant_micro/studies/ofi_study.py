@@ -18,15 +18,17 @@ from typing import Any
 import matplotlib.pyplot as plt
 import numpy as np
 
-from quant_micro import ofi, plotting
+from quant_micro import kraken_tape, ofi, plotting
 from quant_micro.reporting import inject_file, md_table
 from quant_micro.studies.signs_study import SYMBOLS
 from quant_micro.studies.sources import ITCH, Source, coverage, kraken_intro, parse_source
 from quant_micro.studies.sources import window_text as _window
+from quant_micro.tape import TapeData
 
 HORIZONS_S = (1, 10, 60)
 WINDOW_NS = 30 * 60 * 10**9
 MAIN = 10  # the paper's interval
+LEVELS = (1, 2, 5, 10)  # levels summed for multi-level OFI (Kraken)
 NOTE_KRAKEN = (
     "The same fits in 30-minute windows; each interval lies inside one session, "
     "and sizes are in coins."
@@ -57,14 +59,42 @@ def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
             if h == MAIN:
                 res["scatter"] = {"ofi": iv.ofi.tolist(), "dmid": iv.dmid_ticks.tolist(),
                                   "beta": pooled.beta, "alpha": pooled.alpha}  # fmt: skip
-        w = res[str(MAIN)]["ofi"]
-        ld, lb = np.log(np.array(w["depths"])), np.log(np.array(w["betas"]))
-        slope = ofi.ols(ld, lb)
-        lags = ofi.newey_west_lags(slope.n)
-        res["depth_slope"] = {"slope": slope.beta, "se": slope.beta_se, "r2": slope.r2,
-                              "intercept": slope.alpha, "windows": len(w["betas"]),
-                              "hac_se": ofi.hac_se(ld, lb, lags), "hac_lags": lags}  # fmt: skip
+        res["depth_slope"] = _depth_slope(res[str(MAIN)]["ofi"])
+        if source.key != "itch":
+            res["levels"] = _levels(t, kraken_tape.load_levels(source.tape_dir(repo), sym))
         out["symbols"][sym] = res
+    return out
+
+
+def _depth_slope(w: dict[str, Any]) -> dict[str, Any]:
+    """Log window slope on log window depth, with classical and Newey-West errors."""
+    ld, lb = np.log(np.array(w["depths"])), np.log(np.array(w["betas"]))
+    slope = ofi.ols(ld, lb)
+    lags = ofi.newey_west_lags(slope.n)
+    return {"slope": slope.beta, "se": slope.beta_se, "r2": slope.r2,
+            "intercept": slope.alpha, "windows": len(w["betas"]),
+            "hac_se": ofi.hac_se(ld, lb, lags), "hac_lags": lags}  # fmt: skip
+
+
+def _levels(t: TapeData, bins: dict[str, np.ndarray]) -> dict[str, Any]:
+    """Multi-level OFI: for the best 1, 2, 5 and 10 levels summed, the same window fits at
+    each interval, and the depth regression at the main interval with depth over the same
+    levels."""
+    out: dict[str, Any] = {}
+    lis = {h: ofi.level_intervals(t, bins, h * 10**9) for h in HORIZONS_S}
+    for n in LEVELS:
+        r: dict[str, Any] = {}
+        for h, li in lis.items():
+            iv = ofi.integrated(li, n)
+            r[str(h)] = {"ofi": _windows(ofi.window_fits(iv, t.open_ns, WINDOW_NS, "ofi")),
+                         "pooled_r2": ofi.ols(iv.ofi, iv.dmid_ticks).r2}  # fmt: skip
+        r["depth_slope"] = _depth_slope(r[str(MAIN)]["ofi"])
+        for h in HORIZONS_S:  # keep the JSON small: window lists only where the chart needs them
+            if n == LEVELS[-1] and h == MAIN:
+                continue
+            r[str(h)]["ofi"] = {k: v for k, v in r[str(h)]["ofi"].items()
+                                if k in ("n", "mean_r2", "median_beta")}  # fmt: skip
+        out[str(n)] = r
     return out
 
 
@@ -243,15 +273,116 @@ def readme_block_kraken(res: dict[str, Any], itch: dict[str, Any] | None) -> str
   {ds[b]["hac_lags"]} lags, since neighbouring windows move together; the classical errors
   would be {ds[b]["se"]:.2f} and {ds[e]["se"]:.2f}.
 - Depth here is the size at the best price only, and on these books the next level is often
-  far away, so it may measure the cost of a move badly. {_window(cov)} of one venue in one
-  week cannot say whether any of this holds elsewhere.
+  far away, so it may measure the cost of a move badly; the multi-level fits below test that.
+
+**Deeper levels.** Multi-level OFI (Xu, Gould and Howison 2019): the same contribution $e_n$
+computed at each of the best levels, summed over the best 1, 2, 5 and 10 with equal weights
+(Cont, Cucuringu and Zhang 2023 weight them by a principal component instead), with depth
+averaged over the same levels. Level 1 has the same OFI as the fit above, so the same
+R-squared; its depth is averaged over every book event rather than only over changes of the
+best quotes, so its depth slope differs a little. R-squared is the mean over windows; the depth
+slope is at {MAIN} s, with Newey-West errors:
+
+{_levels_table(res)}
+
+{_levels_text(res)}
+- {_window(cov)} of one venue in one week cannot say whether any of this holds elsewhere.
 """
+
+
+def _levels_table(res: dict[str, Any]) -> str:
+    rows = []
+    for sym in res["symbols"]:
+        for n in LEVELS:
+            r = res["symbols"][sym]["levels"][str(n)]
+            ds = r["depth_slope"]
+            rows.append([sym, str(n), *(f"{r[str(h)]['ofi']['mean_r2']:.2f}" for h in HORIZONS_S),
+                         f"{ds['slope']:.2f} +- {ds['hac_se']:.2f}"])  # fmt: skip
+    return md_table(["pair", "levels", *(f"R-squared at {h} s" for h in HORIZONS_S),
+                     f"depth slope at {MAIN} s"], rows)  # fmt: skip
+
+
+def _levels_text(res: dict[str, Any]) -> str:
+    """How much the deeper levels add, and whether the depth law returns, from the fits."""
+    lo, hi = LEVELS[0], LEVELS[-1]
+    gain, slopes = [], []
+    for sym in res["symbols"]:
+        lv = res["symbols"][sym]["levels"]
+        a, b = lv[str(lo)][str(MAIN)]["ofi"]["mean_r2"], lv[str(hi)][str(MAIN)]["ofi"]["mean_r2"]
+        gain.append(f"{100 * a:.0f}% to {100 * b:.0f}% ({sym.split('/')[0]})")
+        ds = lv[str(hi)]["depth_slope"]
+        away = abs(ds["slope"] + 1) / ds["hac_se"]
+        zero = abs(ds["slope"]) / ds["hac_se"]
+        verdict = ("consistent with -1" if away < 2 else
+                   "within two standard errors of 0" if zero < 2 else
+                   "rising with depth" if ds["slope"] > 0 else
+                   f"{away:.1f} standard errors {'steeper' if ds['slope'] < -1 else 'flatter'} "
+                   "than -1")  # fmt: skip
+        slopes.append(f"{ds['slope']:.2f} +- {ds['hac_se']:.2f} for {sym.split('/')[0]} "
+                      f"({verdict})")  # fmt: skip
+    closest = []
+    for sym in res["symbols"]:
+        lv = res["symbols"][sym]["levels"]
+        n = min(LEVELS, key=lambda k: abs(lv[str(k)]["depth_slope"]["slope"] + 1))
+        closest.append(f"{n} levels for {sym.split('/')[0]} "
+                       f"({lv[str(n)]['depth_slope']['slope']:.2f})")  # fmt: skip
+    return (f"- Summing the best {hi} levels raises the {MAIN} s R-squared from "
+            f"{' and '.join(gain)}: much of what moves the mid on these books happens behind "
+            f"the best price.\n- With depth over {hi} levels the slope against depth is "
+            f"{'; '.join(slopes)}. It comes closest to the paper's -1 at "
+            f"{' and at '.join(closest)}: the depth law that fails at the best price largely "
+            "returns once depth counts the levels behind it, though not steadily as levels are "
+            "added.")  # fmt: skip
+
+
+def _figure_kraken(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
+    """The ITCH figure's first panel, then R-squared by levels and slope against depth over
+    the deepest levels."""
+    fig = _figure(res, t)
+    ax1, ax2, ax3 = fig.axes[:3]
+    syms = tuple(res["symbols"])
+    for ax in (ax2, ax3):
+        ax.clear()
+    x = np.arange(len(LEVELS))
+    for i, sym in enumerate(syms):
+        lv = res["symbols"][sym]["levels"]
+        for h, ls in zip(HORIZONS_S, (":", "-", "--"), strict=True):
+            ax2.plot(x, [lv[str(n)][str(h)]["ofi"]["mean_r2"] for n in LEVELS], ls, marker="o",
+                     ms=3.5, color=t.series[i], lw=1.3,
+                     label=f"{sym.split('/')[0]}, {h} s")  # fmt: skip
+    ax2.set_xticks(x, [str(n) for n in LEVELS])
+    ax2.set_ylim(0, 1.15)
+    ax2.set_xlabel("best levels summed")
+    ax2.set_ylabel("R-squared (mean of 30-minute windows)")
+    plotting.title(ax2, "Deeper levels explain more", "multi-level OFI, by interval", t)
+    ax2.legend(loc="upper left", ncol=3, frameon=False, fontsize=7.5, labelcolor=t.ink2)
+    for i, sym in enumerate(syms):
+        w = res["symbols"][sym]["levels"][str(LEVELS[-1])][str(MAIN)]["ofi"]
+        d, b = np.array(w["depths"]), np.array(w["betas"])
+        keep = b > 0
+        ax3.scatter(d[keep], b[keep], s=8, color=t.series[i], label=sym.split("/")[0])
+        ds = res["symbols"][sym]["levels"][str(LEVELS[-1])]["depth_slope"]
+        g = np.linspace(d[keep].min(), d[keep].max(), 20)
+        ax3.plot(g, np.exp(ds["intercept"]) * g ** ds["slope"], color=t.series[i], lw=1.2)
+        mid = np.exp(np.mean(np.log(d[keep])))
+        ax3.plot(g, np.exp(np.mean(np.log(b[keep]))) * (g / mid) ** -1.0, color=t.series[i],
+                 lw=0.9, ls=":")  # fmt: skip
+    ax3.set_xscale("log")
+    ax3.set_yscale("log")
+    ax3.set_xlabel(f"mean depth over the best {LEVELS[-1]} levels (coins)")
+    ax3.set_ylabel("slope (ticks per coin)")
+    plotting.title(ax3, f"Slope against depth, {LEVELS[-1]} levels",
+                   "dotted: slope -1 (the paper)", t)  # fmt: skip
+    plotting.legend_top(ax3, t=t, loc="upper right")
+    fig.tight_layout()
+    return fig
 
 
 def run(repo: Path, source: Source = ITCH) -> dict[str, Any]:
     res = run_all(repo, source)
     tag = "" if source.key == "itch" else f"-{source.key}"
-    plotting.save_light_dark(lambda t: _figure(res, t),
+    draw = _figure if source.key == "itch" else _figure_kraken
+    plotting.save_light_dark(lambda t: draw(res, t),
                              repo / "reports" / "figures" / f"ofi{tag}.png")  # fmt: skip
     symbols = {s: {k: v for k, v in r.items() if k != "scatter"}
                for s, r in res["symbols"].items()}  # fmt: skip

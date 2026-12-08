@@ -18,6 +18,12 @@ only spreads up to ``n_spread`` ticks and mid moves of at most one tick are kept
 reports the share kept). All prices here are in ticks of the tape.
 
 Sessions: a transition, the mid's next move and a clock horizon all stay inside one session.
+
+For books whose ticks are tiny against the price (crypto), the tick-based state space drops
+almost every move of the mid (``kept_by_move``). ``states_bps`` and ``fit_bps`` instead work in
+basis points: the mid as 1e4 log(mid), the spread in bps cut into quantile buckets, and the
+expected move taken straight from the data, R K replaced by m(x) = E[move 1{moved} | x], so
+moves of any size are kept. The chain, the symmetrising and the series are the same.
 """
 
 from __future__ import annotations
@@ -85,6 +91,18 @@ class Fit:
         return out
 
 
+def _series(g1: Array, B: Array, tol: float, max_iter: int) -> tuple[Array, int]:
+    """g* = G1 + B G1 + B^2 G1 + ..., until a term falls below ``tol``."""
+    g, term, it = g1.copy(), g1.copy(), 0
+    while np.max(np.abs(term)) >= tol:
+        it += 1
+        if it > max_iter:
+            raise DataInputError("the microprice series did not converge")
+        term = B @ term
+        g += term
+    return g, it
+
+
 def fit_transitions(spread: Array, imb_bucket: Array, dmid: Array, next_spread: Array,
                     next_bucket: Array, n_imb: int, n_spread: int, tol: float = 1e-12,
                     max_iter: int = 10_000) -> Fit:  # fmt: skip
@@ -119,14 +137,7 @@ def fit_transitions(spread: Array, imb_bucket: Array, dmid: Array, next_spread: 
     Q, T, R = Q / total[:, None], T / total[:, None], R / total[:, None]
     inv = np.linalg.inv(np.eye(n) - Q)
     g1 = inv @ R @ MOVES
-    B = inv @ T
-    g, term, it = g1.copy(), g1.copy(), 0
-    while np.max(np.abs(term)) >= tol:
-        it += 1
-        if it > max_iter:
-            raise DataInputError("the microprice series did not converge")
-        term = B @ term
-        g += term
+    g, it = _series(g1, inv @ T, tol, max_iter)
     return Fit(n_imb, n_spread, g.reshape(n_spread, n_imb), g1.reshape(n_spread, n_imb), it,
                int(keep.sum()), float(keep.mean()))  # fmt: skip
 
@@ -189,3 +200,86 @@ def kept_by_move(st: States, n_spread: int = 2) -> tuple[float, float]:
     if not moved.any() or moved.all():
         raise DataInputError("need transitions with and without a mid move")
     return float(ok[moved].mean()), float(ok[~moved].mean())
+
+
+def states_bps(tape: TapeData) -> States:
+    """``states`` in basis points: mid as 1e4 log(mid), spread in bps of the mid (a float)."""
+    q = tape.quotes
+    ok = (tape.in_span(q["ts"], q["session"]) & (q["bid"] > 0) & (q["ask"] > 0)
+          & (q["bid_size"] + q["ask_size"] > 0))  # fmt: skip
+    bid, ask = q["bid"][ok].astype(float), q["ask"][ok].astype(float)
+    qb, qa = q["bid_size"][ok].astype(float), q["ask_size"][ok].astype(float)
+    mid = (bid + ask) / 2
+    return States(q["ts"][ok], 1e4 * np.log(mid), 1e4 * (ask - bid) / mid, qb / (qb + qa),
+                  q["session"][ok])  # fmt: skip
+
+
+def spread_edges(spread: Array, n: int, rtol: float = 0.05) -> Array:
+    """Upper edges of up to ``n`` spread buckets, at quantiles. Edges within ``rtol`` of the
+    one below are merged: a one-tick spread is a slightly different number of bps at every
+    price, so a spread that sits at one tick much of the time would otherwise be cut into
+    slivers. An edge at the largest spread would leave the top bucket empty, so it goes."""
+    if n < 1 or spread.size == 0:
+        raise InvalidParameterError("need n >= 1 and some spreads")
+    kept: list[float] = []
+    for e in np.quantile(spread, np.arange(1, n) / n):
+        if e < spread.max() and (not kept or e > kept[-1] * (1 + rtol)):
+            kept.append(float(e))
+    return np.array(kept)
+
+
+@dataclass(frozen=True)
+class FitBps:
+    edges: Array  # upper edges of the spread buckets, bps (the last bucket is open)
+    n_imb: int
+    g: Array  # (spread buckets, n_imb): g*, bps
+    g1: Array
+    spread_mean: Array  # mean spread in each bucket, bps
+    iterations: int
+    transitions: int
+
+    def bucket(self, spread: Array) -> Array:
+        out: Array = np.searchsorted(self.edges, spread, side="left")
+        return out
+
+    def adjustment(self, spread: Array, imbalance: Array) -> Array:
+        """g*(S, I) in bps."""
+        out: Array = self.g[self.bucket(spread), bucket(imbalance, self.n_imb)]
+        return out
+
+
+def fit_bps(st: States, sel: Array, n_spread: int = 4, n_imb: int = 10, tol: float = 1e-12,
+            max_iter: int = 10_000) -> FitBps:  # fmt: skip
+    """The microprice chain on bps states (``states_bps``), fitted on consecutive states in
+    ``sel`` and the same session; spread edges from the states in ``sel``."""
+    if n_imb < 2:
+        raise InvalidParameterError("need n_imb >= 2")
+    edges = spread_edges(st.spread[sel], n_spread)
+    ns = edges.size + 1
+    i = np.flatnonzero(sel[:-1] & sel[1:] & st.same_session_next()[:-1])
+    if i.size == 0:
+        raise DataInputError("no transitions to fit")
+    sb, ib = np.searchsorted(edges, st.spread, side="left"), bucket(st.imbalance, n_imb)
+    x0 = sb[i] * n_imb + ib[i]
+    y0 = sb[i + 1] * n_imb + ib[i + 1]
+    xm = sb[i] * n_imb + n_imb - 1 - ib[i]  # mirrored: imbalance I -> 1 - I, move -> -move
+    ym = sb[i + 1] * n_imb + n_imb - 1 - ib[i + 1]
+    x, y = np.concatenate([x0, xm]), np.concatenate([y0, ym])
+    d = np.concatenate([st.mid[i + 1] - st.mid[i], st.mid[i] - st.mid[i + 1]])
+    n = ns * n_imb
+    total = np.bincount(x, minlength=n).astype(float)
+    if np.any(total == 0):
+        raise DataInputError("a state was never visited; use fewer buckets")
+    moved = d != 0
+    Q, T = np.zeros((n, n)), np.zeros((n, n))
+    np.add.at(Q, (x[~moved], y[~moved]), 1.0)
+    np.add.at(T, (x[moved], y[moved]), 1.0)
+    m = np.bincount(x[moved], weights=d[moved], minlength=n) / total
+    inv = np.linalg.inv(np.eye(n) - Q / total[:, None])
+    g1 = inv @ m
+    g, it = _series(g1, inv @ (T / total[:, None]), tol, max_iter)
+    with np.errstate(invalid="ignore"):
+        smean = np.array([st.spread[sel][np.searchsorted(edges, st.spread[sel], side="left") == b]
+                          .mean() for b in range(ns)])  # fmt: skip
+    return FitBps(edges, n_imb, g.reshape(ns, n_imb), g1.reshape(ns, n_imb), smean, it,
+                  int(i.size))  # fmt: skip

@@ -25,6 +25,7 @@ from quant_micro.reporting import inject_file, md_table
 from quant_micro.studies.signs_study import SYMBOLS
 from quant_micro.studies.sources import ITCH, Source, coverage, kraken_intro, parse_source
 from quant_micro.studies.sources import window_text as _window
+from quant_micro.tape import TapeData
 
 N_IMB, N_SPREAD = 10, 2
 HORIZONS_S = (0.1, 1.0, 10.0, 60.0)
@@ -51,6 +52,35 @@ def _scores(st: mp.States, test: np.ndarray, f: mp.Fit,
     return out
 
 
+N_SPREAD_BPS = 4
+
+
+def run_bps(t: TapeData) -> dict[str, Any]:
+    """The microprice on bps states (spread buckets, moves of any size), same two folds;
+    weighted mid and microprice scored on the same states, in bps."""
+    st = mp.states_bps(t)
+    tg = _targets(st)
+    am = st.ts < (t.open_ns + t.close_ns) // 2
+    folds = {}
+    for name, train, test in (("first half to second", am, ~am),
+                              ("second half to first", ~am, am)):  # fmt: skip
+        f = mp.fit_bps(st, train, N_SPREAD_BPS, N_IMB)
+        micro = f.adjustment(st.spread, st.imbalance)
+        weighted = (st.imbalance - 0.5) * st.spread
+        folds[name] = {"edges": f.edges.tolist(), "transitions": f.transitions,
+                       "all": {tg_: {"weighted": mp.r2(weighted[test], tg[tg_][test]),
+                                     "micro": mp.r2(micro[test], tg[tg_][test])}
+                               for tg_ in TARGETS}}  # fmt: skip
+    whole = mp.fit_bps(st, np.ones(st.ts.size, bool), N_SPREAD_BPS, N_IMB)
+    return {
+        "folds": folds,
+        "g": whole.g.tolist(),
+        "edges": whole.edges.tolist(),
+        "spread_mean": whole.spread_mean.tolist(),
+        "states": int(st.ts.size),
+    }
+
+
 def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
     out: dict[str, Any] = {"day": source.window, "source": source.key, "symbols": {}}
     for sym in source.symbols:
@@ -72,6 +102,7 @@ def run_all(repo: Path, source: Source = ITCH) -> dict[str, Any]:
             "folds": folds, "g": whole.g.tolist(), "g1": whole.g1.tolist(),
             "g_folds": [f.g.tolist() for f in fits], "coverage": coverage(t),
             "kept_by_move": mp.kept_by_move(st, N_SPREAD),
+            **({"bps": run_bps(t)} if source.key != "itch" else {}),
         }  # fmt: skip
     return out
 
@@ -252,8 +283,72 @@ folds):
 - At clock horizons {_horizons(res, b)}; {_horizons(res, e)}. The best score at 10 s is
   {best("10 s"):.1f}% and at 60 s {best("60 s"):.1f}%.
 - {_bias(res)}
-- Two folds of {_window(cov)} on one venue; samples overlap, so no standard errors are given.
+
+**On spread buckets in bps.** The same chain on every two-sided state, with the spread in bps
+cut at quantiles into up to {N_SPREAD_BPS} buckets (edges {_edges(res)}) and the expected move
+taken from the data, so moves of any size count. Scores in %, weighted mid / microprice, both
+on the same states, mean of the two folds:
+
+{_table_bps(res)}
+
+{_bps_text(res)}
+- Two folds of {_window(cov)} on one venue, and the halves fall either side of the change in
+  spreads, so each fold is fitted on one regime and scored on the other; samples overlap, so no
+  standard errors are given.
 """
+
+
+def _bps_mean(res: dict[str, Any], sym: str, target: str, model: str) -> float:
+    folds = res["symbols"][sym]["bps"]["folds"].values()
+    return float(np.mean([f["all"][target][model] for f in folds]))
+
+
+def _edges(res: dict[str, Any]) -> str:
+    parts = []
+    for sym in res["symbols"]:
+        e = res["symbols"][sym]["bps"]["edges"]
+        parts.append(f"{', '.join(f'{x:.3g}' for x in e)} bps for {sym.split('/')[0]}")
+    return "; ".join(parts)
+
+
+def _table_bps(res: dict[str, Any]) -> str:
+    rows = [[sym, *(f"{100 * _bps_mean(res, sym, tg, 'weighted'):+.1f} / "
+                    f"{100 * _bps_mean(res, sym, tg, 'micro'):+.1f}" for tg in TARGETS)]
+            for sym in res["symbols"]]  # fmt: skip
+    return md_table(["pair", *TARGETS], rows)
+
+
+def _bps_text(res: dict[str, Any]) -> str:
+    """Who wins, fold by fold and target by target, from the scores."""
+    wins, total, ahead, pos = 0, 0, [], []
+    for sym in res["symbols"]:
+        folds = res["symbols"][sym]["bps"]["folds"].values()
+        for f in folds:
+            for tg in TARGETS:
+                total += 1
+                wins += f["all"][tg]["micro"] > f["all"][tg]["weighted"]
+        name = sym.split("/")[0]
+        best = max(TARGETS, key=lambda tg: _bps_mean(res, sym, tg, "micro"))
+        pos.append(f"{100 * _bps_mean(res, sym, best, 'micro'):+.1f}% at {best} ({name})")
+        micro = [_bps_mean(res, sym, tg, "micro") for tg in TARGETS]
+        weighted = [_bps_mean(res, sym, tg, "weighted") for tg in TARGETS]
+        if all(m >= w for m, w in zip(micro, weighted, strict=True)):
+            ahead.append(name)
+    nm = [100 * _bps_mean(res, s, "next move", "weighted") for s in res["symbols"]]
+    out = (
+        f"- The microprice beats the weighted mid in {wins} of {total} fold and target pairs; "
+        f"its best mean score is {' and '.join(pos)}. That is a small gain over the mid "
+        "itself: the wins come mostly from the weighted mid doing badly. "
+    )
+    if ahead:
+        out += f"It is ahead at every target for {' and '.join(ahead)}. "
+    if min(nm) < -50:
+        out += (
+            f"The weighted mid does far worse than the mid itself on the next move "
+            f"({min(nm):+.0f} to {max(nm):+.0f}%): with wide spreads (I - 1/2) S overshoots, "
+            "the overreaction Stoikov describes, now at full size."
+        )
+    return out.strip()
 
 
 def _bias(res: dict[str, Any]) -> str:
@@ -272,10 +367,50 @@ def _bias(res: dict[str, Any]) -> str:
     )
 
 
+def _figure_bps(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
+    """Kraken: g* on bps states by spread bucket, and out-of-sample scores on those states."""
+    syms = tuple(res["symbols"])
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2))
+    centres = (np.arange(N_IMB) + 0.5) / N_IMB
+    for ax, sym in zip(axes[:2], syms, strict=True):
+        b = res["symbols"][sym]["bps"]
+        g = np.array(b["g"])
+        for k, s_mean in enumerate(b["spread_mean"]):
+            ax.plot(centres, g[k], marker="o", ms=3.5, color=t.series[k], lw=1.4,
+                    label=f"spread about {s_mean:.2g} bps")  # fmt: skip
+        ax.axhline(0, color=t.baseline, lw=0.8)
+        top = float(np.max(np.abs(g)))
+        ax.set_ylim(-1.2 * top, 2.0 * top)
+        ax.set_xlabel("imbalance I = bid size / (bid size + ask size)")
+        ax.set_ylabel("microprice adjustment to the mid (bps)")
+        plotting.title(ax, f"{sym}: microprice on bps states",
+                       "fitted on the whole window, by spread bucket", t)  # fmt: skip
+        ax.legend(loc="upper left", ncol=2, frameon=False, fontsize=7.5, labelcolor=t.ink2)
+    ax = axes[2]
+    x = np.arange(len(TARGETS))
+    for i, sym in enumerate(syms):
+        y = [100 * _bps_mean(res, sym, tg, "micro") for tg in TARGETS]
+        ax.plot(x, y, marker="o", ms=3.5, color=t.series[i], lw=1.4,
+                label=f"{sym.split('/')[0]}, microprice (bps states)")  # fmt: skip
+    ax.axhline(0, color=t.baseline, lw=0.8)
+    lo = min(100 * _bps_mean(res, s, tg, "micro") for s in syms for tg in TARGETS)
+    hi = max(100 * _bps_mean(res, s, tg, "micro") for s in syms for tg in TARGETS)
+    ax.set_ylim(min(lo, 0) - 0.5 * (hi - min(lo, 0)), 1.6 * hi)
+    ax.set_xticks(x, TARGETS)
+    ax.set_xlabel("target: the mid's next move, or its change after a horizon")
+    ax.set_ylabel("share of the mid change explained (%)")
+    plotting.title(ax, "Out of sample (mean of two half-window folds)",
+                   "weighted mid off the scale below; see the table", t)  # fmt: skip
+    ax.legend(loc="upper right", frameon=False, fontsize=7.5, labelcolor=t.ink2)
+    fig.tight_layout()
+    return fig
+
+
 def run(repo: Path, source: Source = ITCH) -> dict[str, Any]:
     res = run_all(repo, source)
     tag = "" if source.key == "itch" else f"-{source.key}"
-    plotting.save_light_dark(lambda t: _figure(res, t),
+    draw = _figure if source.key == "itch" else _figure_bps
+    plotting.save_light_dark(lambda t: draw(res, t),
                              repo / "reports" / "figures" / f"microprice{tag}.png")  # fmt: skip
     (repo / "reports" / f"microprice{tag}.json").write_text(json.dumps(res, indent=2) + "\n")
     if source.key == "itch":

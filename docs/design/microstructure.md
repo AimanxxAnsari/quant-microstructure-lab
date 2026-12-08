@@ -120,13 +120,36 @@ Every study runs on either source: `--source itch` (the default, one Nasdaq ITCH
   back, a checksum mismatch, a dropped trade, a second snapshot and a new connection; the
   window; off-grid prices refused.
 
+## Multi-level OFI (`kraken_tape` level bins, `ofi.level_intervals`, `ofi.integrated`)
+- While replaying, each book event's Cont-Kukanov-Stoikov contribution is computed at each of
+  the best 10 levels (the formula applied to the m-th best bid and ask; a missing level
+  contributes nothing), and added with the depth at that level into 1-second bins. Bins start
+  at each session's span start, the origin of the OFI interval grid, and use the same
+  (start, end] rule, so every interval is an exact sum of bins.
+- `level_intervals` sums the bins into the grid; `integrated(li, n)` sums the best n levels
+  with equal weights and averages their depth, as an `Intervals`, so `window_fits` applies.
+- Checks: per-level bins worked by hand; bins summed into a grid by hand; level 1 equals the
+  quote-based OFI on every interval (also on the real recording, to 1e-13).
+
+## Microprice on bps states (`microprice.states_bps`, `fit_bps`)
+- States: spread in bps cut at quantiles into up to 4 buckets (edges within 5% merged, since a
+  one-tick spread is a slightly different number of bps at every price; an edge at the largest
+  spread dropped), and 10 imbalance buckets. Mid as 1e4 log(mid).
+- R K, the expected move given a move, becomes m(x) = E[move 1{moved} | x] straight from the
+  data, so moves of any size are kept. Symmetrising, Q, T and the series are unchanged.
+- Checks: equals the tick fit exactly when no move is dropped; a hand chain with moves of 5
+  gives g* = (-5, 5) where the tick fit refuses it; edges on known spreads.
+
 ## On Kraken, study by study
 - Signs: also the share of fills at the best price (`at_touch`), since many fills walk the
   book; spreads shown to three decimals.
 - Impact: the response also in bps (`impact.orders(unit="bps")`), because a BTC tick is a
   tiny share of the price.
 - Microprice: `microprice.kept_by_move` reports the share of transitions kept with and
-  without a mid move; on Kraken almost every move leaves the paper's state space.
+  without a mid move; on Kraken almost every move leaves the paper's state space, so the bps
+  fit is reported next to it. ADR-0015.
+- OFI: multi-level OFI over the best 1, 2, 5 and 10 levels next to the best-level fit.
+  ADR-0015.
 - Volatility: per 24-hour day from the time covered; two-scale RV per session (sessions with
   at least 100 observations).
 - Seasonality: `seasonality.hourly`, by hour of the UTC day, pooled over the days.

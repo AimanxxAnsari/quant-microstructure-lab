@@ -87,3 +87,47 @@ def test_kept_share_by_move() -> None:
     st = mp.States(np.arange(5), np.array([100.0, 100.0, 100.5, 103.5, 103.5]),
                    np.array([1, 1, 1, 1, 5]), np.full(5, 0.5), np.zeros(5, np.int64))  # fmt: skip
     assert mp.kept_by_move(st) == (0.5, 0.5)
+
+
+def test_bps_fit_equals_the_tick_fit_when_no_move_is_dropped() -> None:
+    # moves of at most one tick and spreads of 1 or 2: the paper's fit keeps everything, so
+    # the fit with spread buckets and moves taken straight from the data must agree exactly
+    rng = np.random.default_rng(3)
+    n = 30_000
+    d = rng.choice([-1.0, -0.5, 0.0, 0.0, 0.5, 1.0], n - 1)
+    spread = rng.choice([1, 2], n, p=[0.6, 0.4])  # median 1: buckets {1} and {2}
+    st = mp.States(np.arange(n), np.concatenate([[0.0], np.cumsum(d)]), spread,
+                   rng.uniform(0, 1, n), np.zeros(n, np.int64))  # fmt: skip
+    sel = np.ones(n, bool)
+    tick = mp.fit(st, sel, n_imb=4, n_spread=2)
+    bps = mp.fit_bps(st, sel, n_spread=2, n_imb=4)
+    assert bps.edges.size == 1 and bps.transitions == tick.transitions
+    assert bps.g == pytest.approx(tick.g, abs=1e-10)
+    assert bps.adjustment(np.array([1.0, 2.0]), np.array([0.99, 0.01])) == pytest.approx(
+        [tick.g[0, -1], tick.g[1, 0]])  # fmt: skip
+
+
+def test_bps_fit_keeps_large_moves() -> None:
+    # the first hand chain with moves of 5 instead of 1: the tick fit drops them all, the
+    # bps fit gives g* = (-5, +5)
+    st = mp.States(np.arange(3), np.array([0.0, 5.0, 10.0]), np.ones(3),
+                   np.array([0.9, 0.9, 0.1]), np.zeros(3, np.int64))  # fmt: skip
+    f = mp.fit_bps(st, np.ones(3, bool), n_spread=1, n_imb=2)
+    assert f.g[0] == pytest.approx([-5.0, 5.0])
+    with pytest.raises(DataInputError):
+        mp.fit(st, np.ones(3, bool), n_imb=2, n_spread=1)
+
+
+def test_spread_edges() -> None:
+    # 70% of the time at one value: it gets a bucket of its own, and no bucket is left empty
+    sp = np.array([1.0] * 7 + [2.0, 3.0, 4.0])
+    assert mp.spread_edges(sp, 4).tolist() == [1.0, 1.75]  # quantiles 1, 1, 1.75
+    assert mp.spread_edges(np.array([1.0, 2.0, 2.0, 2.0]), 2).size == 0  # the median is the max
+
+
+def test_spread_edges_merge_near_ties() -> None:
+    # one-tick spreads at slightly different prices: 0.0166 to 0.0168 bps; one bucket for them
+    rng = np.random.default_rng(1)
+    sp = np.concatenate([rng.uniform(0.0166, 0.0168, 800), rng.uniform(1.0, 3.0, 200)])
+    edges = mp.spread_edges(sp, 4)
+    assert edges.size == 1 and 0.0166 < edges[0] < 0.0169
