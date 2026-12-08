@@ -123,3 +123,11 @@ def test_spread_edges() -> None:
     sp = np.array([1.0] * 7 + [2.0, 3.0, 4.0])
     assert mp.spread_edges(sp, 4).tolist() == [1.0, 1.75]  # quantiles 1, 1, 1.75
     assert mp.spread_edges(np.array([1.0, 2.0, 2.0, 2.0]), 2).size == 0  # the median is the max
+
+
+def test_spread_edges_merge_near_ties() -> None:
+    # one-tick spreads at slightly different prices: 0.0166 to 0.0168 bps; one bucket for them
+    rng = np.random.default_rng(1)
+    sp = np.concatenate([rng.uniform(0.0166, 0.0168, 800), rng.uniform(1.0, 3.0, 200)])
+    edges = mp.spread_edges(sp, 4)
+    assert edges.size == 1 and 0.0166 < edges[0] < 0.0169

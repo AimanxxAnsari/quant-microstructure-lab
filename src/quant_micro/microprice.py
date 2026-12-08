@@ -214,14 +214,18 @@ def states_bps(tape: TapeData) -> States:
                   q["session"][ok])  # fmt: skip
 
 
-def spread_edges(spread: Array, n: int) -> Array:
-    """Upper edges of up to ``n`` spread buckets, at quantiles (ties merged, so a spread that
-    sits at one value much of the time gets a bucket of its own)."""
+def spread_edges(spread: Array, n: int, rtol: float = 0.05) -> Array:
+    """Upper edges of up to ``n`` spread buckets, at quantiles. Edges within ``rtol`` of the
+    one below are merged: a one-tick spread is a slightly different number of bps at every
+    price, so a spread that sits at one tick much of the time would otherwise be cut into
+    slivers. An edge at the largest spread would leave the top bucket empty, so it goes."""
     if n < 1 or spread.size == 0:
         raise InvalidParameterError("need n >= 1 and some spreads")
-    q: Array = np.unique(np.quantile(spread, np.arange(1, n) / n))
-    out: Array = q[q < spread.max()]  # an edge at the largest spread leaves a bucket empty
-    return out
+    kept: list[float] = []
+    for e in np.quantile(spread, np.arange(1, n) / n):
+        if e < spread.max() and (not kept or e > kept[-1] * (1 + rtol)):
+            kept.append(float(e))
+    return np.array(kept)
 
 
 @dataclass(frozen=True)
