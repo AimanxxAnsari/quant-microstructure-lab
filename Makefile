@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict h3
 
 install:
 	uv sync --all-groups
@@ -41,6 +41,11 @@ volatility:
 
 seasonality:
 	uv run python -m quant_micro.studies.seasonality_study $(SRC)
+
+predict:
+	uv run python -m quant_micro.studies.prediction_study $(SRC)
+
+h3: predict
 
 ITCH_URL = https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/07302019.NASDAQ_ITCH50.gz
 
