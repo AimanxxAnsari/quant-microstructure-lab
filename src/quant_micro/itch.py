@@ -20,6 +20,7 @@ from __future__ import annotations
 import gzip
 import heapq
 import struct
+from array import array
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -29,6 +30,8 @@ from typing import BinaryIO
 from quant_micro.errors import DataInputError
 
 PRICE_SCALE = 10_000  # Price(4)
+ADD, EXEC, CANCEL = 1, 2, 3  # kinds of order event in Tape.orders
+ORDER_COLS = ("seq", "ts", "kind", "ref", "side", "price", "shares")
 CHUNK = 1 << 24
 
 # message type -> total length in bytes (TotalView-ITCH 5.0)
@@ -96,12 +99,26 @@ class Tape:
         buyer-initiated (+1). Hidden-order trades (``P``) carry no usable side (the field is
         always "B" since 2014): sign 0, hidden 1. Crosses and non-printable executions are
         left out.
+    orders: every change to a displayed order, for exact queue positions (H4), as columns
+        ``ORDER_COLS``: seq, ts, kind (``ADD``, ``EXEC`` for any execution, printable or not,
+        ``CANCEL`` for a cancel, delete or the old side of a replace), ref, side (+1 buy,
+        -1 sell), price and shares (added, executed or removed). A replace is a cancel of the
+        old order and an add of the new one, so the new order goes to the back of the queue.
     """
 
     quotes: list[tuple[int, int, int, int, int, int]] = field(default_factory=list)
     trades: list[tuple[int, int, int, int, int, int]] = field(default_factory=list)
+    orders: dict[str, array[int]] = field(
+        default_factory=lambda: {c: array("q") for c in ORDER_COLS}
+    )
     seq: int = 0
     _top: tuple[int, int, int, int] = (0, 0, 0, 0)
+
+    def order_event(self, ts: int, kind: int, ref: int, side: str, price: int,
+                    shares: int) -> None:  # fmt: skip
+        for c, v in zip(ORDER_COLS, (self.seq, ts, kind, ref, 1 if side == "B" else -1, price,
+                                     shares), strict=True):  # fmt: skip
+            self.orders[c].append(v)
 
 
 @dataclass(eq=False)  # compared by identity, never field by field
@@ -119,6 +136,7 @@ class OrderBook:
     hidden_shares: int = 0  # non-displayed trades (P)
     crosses: list[tuple[str, int, int]] = field(default_factory=list)  # (type, price, shares)
     tape: Tape | None = None
+    _now: int = 0  # timestamp of the message being applied
     _heaps: dict[str, list[int]] = field(default_factory=lambda: {"B": [], "S": []})
 
     # ---------------------------------------------------------------- levels
@@ -166,6 +184,9 @@ class OrderBook:
         if shares > order.shares:
             self.problems[f"{kind} of more shares than the order has"] += 1
             shares = order.shares
+        if self.tape is not None and shares > 0:
+            self.tape.order_event(self._now, EXEC if kind == "execution" else CANCEL, ref,
+                                  order.side, order.price, shares)  # fmt: skip
         order.shares -= shares
         self._remove_level(order.side, order.price, shares)
         if order.shares == 0:
@@ -177,6 +198,8 @@ class OrderBook:
             self.problems["add of an order already on the book"] += 1
             return
         self.orders[ref] = Order(side, price, shares)
+        if self.tape is not None:
+            self.tape.order_event(self._now, ADD, ref, side, price, shares)
         self._add_level(side, price, shares)
         self._check_cross()
 
@@ -206,6 +229,7 @@ class OrderBook:
         self.counts[kind] += 1
         body = msg[11:]
         ts = int.from_bytes(msg[5:11], "big")
+        self._now = ts
         if self.tape is not None:
             self.tape.seq += 1
         self._apply(kind, body, ts)
