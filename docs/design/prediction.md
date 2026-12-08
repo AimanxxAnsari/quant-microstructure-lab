@@ -32,3 +32,20 @@ same code. ADR-0016.
 - Out-of-sample predictions are cached in `data/h3/<source>/` for the trading test.
 - Checks: purged folds by hand; least squares and logistic regression recovering known
   coefficients; scores by hand; LightGBM identical on two runs.
+
+## Trading test (`backtest.py`, `studies/trading_study.py`)
+- `taker_trades`: at a signal time t with |prediction| above a threshold, cross the spread at
+  the quote prevailing t + latency (buy at the ask or sell at the bid) and cross back at the
+  quote prevailing h later. Trades never overlap; a trade whose entry or exit lies past the
+  session's known book is skipped.
+- Per round trip, in bps of the mid at entry: the mid's move in the trade's favour (the edge
+  before the spread) and the gross result after paying the spread both ways. Fees are a share
+  of the price per side, so the break-even fee per side is half the mean gross.
+- Grid: least squares and LightGBM, holding 1 s and 10 s (the horizon each was trained for),
+  latency 0, 10, 50, 100, 250 and 1000 ms, thresholds 0 to 5 bps fixed in advance. A threshold
+  counts as the best only with at least 100 trades, and the best is picked after the fact.
+- Fees compared: Nasdaq's taker fee in 2019 ($0.003 a share, the access-fee cap then) and
+  Kraken Pro's spot taker fees (80, 25 and 9 bps a side at three tiers, read from
+  kraken.com/pro/fees in December 2026).
+- Checks: round trips worked by hand (entry and exit prices, the spread, non-overlap, a trade
+  skipped past the known book, latency moving the entry); a fee per share in bps.
