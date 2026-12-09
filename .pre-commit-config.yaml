@@ -30,6 +30,11 @@ repos:
         entry: uv run ruff format
         language: system
         types_or: [python, markdown]  # ruff also formats Python code blocks in Markdown, as CI does
+      - id: clang-format
+        name: clang-format (C++)
+        entry: uv run clang-format -i
+        language: system
+        types_or: [c++]
       - id: mypy
         name: mypy (strict)
         entry: uv run mypy

@@ -25,9 +25,12 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, Literal
 
-from quant_micro.errors import DataInputError
+from quant_micro.errors import DataInputError, InvalidParameterError
+
+if TYPE_CHECKING:
+    from quant_micro import _cpp
 
 PRICE_SCALE = 10_000  # Price(4)
 ADD, EXEC, CANCEL = 1, 2, 3  # kinds of order event in Tape.orders
@@ -281,9 +284,63 @@ class ScanResult:
     system_events: list[tuple[int, str]]  # (timestamp ns, event code)
 
 
-def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False) -> ScanResult:
+Backend = Literal["python", "cpp"]
+BACKENDS: tuple[Backend, ...] = ("python", "cpp")
+
+
+def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False,
+         backend: Backend = "python") -> ScanResult:  # fmt: skip
     """Read a whole ITCH file and build an order book for each of ``symbols``; with ``tape``,
-    each book also records its quotes and trades (``Tape``)."""
+    each book also records its quotes and trades (``Tape``).
+
+    ``backend`` picks the book: ``"python"`` (this module) or ``"cpp"``, the C++ port in
+    ``quant_micro._cpp`` (H5, ADR-0021). Both give the same result, checked message by message
+    in tests/test_cpp_book.py and on a full day by scripts/cpp_check.py.
+    """
+    if backend == "python":
+        return _scan_python(path, symbols, tape)
+    if backend == "cpp":
+        return _scan_cpp(path, symbols, tape)
+    raise InvalidParameterError(f"backend must be one of {BACKENDS}, got {backend!r}")
+
+
+def _scan_cpp(path: Path | str, symbols: tuple[str, ...], tape: bool) -> ScanResult:
+    from quant_micro import _cpp
+
+    if not Path(path).is_file():
+        raise FileNotFoundError(path)
+    raw = _cpp.scan_reference(str(path), list(symbols), tape)
+    books = {s: from_cpp(b) for s, b in raw["books"].items()}
+    return ScanResult(books, raw["messages"], Counter(raw["by_type"]), raw["system_events"])
+
+
+def from_cpp(cpp: _cpp.ReferenceBook) -> OrderBook:
+    """The C++ book's state as an ``OrderBook``, so callers never see which book ran."""
+    book = OrderBook(cpp.symbol, in_market_hours=cpp.in_market_hours)
+    book.orders = {ref: Order(*o) for ref, o in cpp.orders.items()}
+    for side in ("B", "S"):
+        book.levels[side] = cpp.levels(side)
+        book._heaps[side] = [-p if side == "B" else p for p in book.levels[side]]
+        heapq.heapify(book._heaps[side])
+    book.counts = Counter(cpp.counts)
+    book.problems = Counter(cpp.problems)
+    book.crossed_events = cpp.crossed_events
+    book.executed_shares = cpp.executed_shares
+    book.hidden_shares = cpp.hidden_shares
+    book.crosses = cpp.crosses
+    if cpp.has_tape:
+        t = Tape(seq=cpp.tape_seq)
+        t.quotes = [tuple(r) for r in cpp.tape_quotes().tolist()]
+        t.trades = [tuple(r) for r in cpp.tape_trades().tolist()]
+        cols = cpp.tape_orders()
+        t.orders = {c: array("q", cols[:, i].tolist()) for i, c in enumerate(ORDER_COLS)}
+        if t.quotes:
+            t._top = t.quotes[-1][2:]
+        book.tape = t
+    return book
+
+
+def _scan_python(path: Path | str, symbols: tuple[str, ...], tape: bool) -> ScanResult:
     want = {s.ljust(8).encode(): s for s in symbols}
     locate: dict[int, OrderBook] = {}
     books = {s: OrderBook(s, tape=Tape() if tape else None) for s in symbols}
