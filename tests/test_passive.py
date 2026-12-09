@@ -59,6 +59,10 @@ def test_three_queue_models_on_the_same_events() -> None:
     tape, orders = _book()
     exact = PV.simulate(tape, "exact", PV.Rules(), orders, start_ns=4)
     assert (exact.ts, exact.side, exact.price) == ([8], [PV.BID], [100])
+    # joins: bid (500 ahead, filled), ask (100 ahead, not), bid again behind order 5 (50,
+    # not); the ask's rejoin after its level empties at ts 9 never comes (no later event)
+    assert exact.join_level == [500, 100, 50]
+    assert exact.join_filled == [True, False, False]
     # conservative: the cancel of order 2 is put behind us; 100 stays ahead, the 50 traded at
     # ts 8 is not enough
     assert PV.simulate(tape, "conservative", PV.Rules(), start_ns=4).ts == []
@@ -101,3 +105,23 @@ def test_rules_inventory_signal_and_checks() -> None:
         PV.Rules(latency_ns=-1)
     with pytest.raises(InvalidParameterError):
         PV.simulate(tape, "magic", PV.Rules())
+
+
+def test_a_lone_order_stays_and_fills() -> None:
+    # bid 100 holds order 1; we join behind it at ts 3; order 1 executes and the recorded
+    # bid drops to 99 (order 2), but ours is still at 100, alone; a sell then trades at 99,
+    # through our price: filled. Under every model.
+    orders = _cols([(1, 1, ADD, 1, 1, 100, 10), (2, 2, ADD, 2, 1, 99, 10),
+                    (3, 3, ADD, 3, -1, 101, 10), (4, 4, EXEC, 1, 1, 100, 10),
+                    (5, 5, EXEC, 2, 1, 99, 4)],
+                   ("seq", "ts", "kind", "ref", "side", "price", "shares"))  # fmt: skip
+    quotes = _cols([(1, 1, 100, 10, 0, 0), (2, 2, 100, 10, 0, 0), (3, 3, 100, 10, 101, 10),
+                    (4, 4, 99, 10, 101, 10), (5, 5, 99, 6, 101, 10)],
+                   ("seq", "ts", "bid", "bid_size", "ask", "ask_size"))  # fmt: skip
+    trades = _cols([(4, 4, 100, 10, -1, 0), (5, 5, 99, 4, -1, 0)],
+                   ("seq", "ts", "price", "shares", "sign", "hidden"))  # fmt: skip
+    tape = TapeData("X", quotes, trades, 0, 100)
+    for model in ("exact", "conservative", "probabilistic"):
+        f = PV.simulate(tape, model, PV.Rules(), orders if model == "exact" else None,
+                        start_ns=3)  # fmt: skip
+        assert (f.ts[:1], f.side[:1], f.price[:1]) == ([5], [PV.BID], [100]), model

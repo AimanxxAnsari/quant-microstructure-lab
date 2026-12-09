@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive h4
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive qr h4
 
 install:
 	uv sync --all-groups
@@ -53,7 +53,10 @@ h3: predict trade
 passive:
 	uv run python -m quant_micro.studies.passive_study $(SRC)
 
-h4: passive
+qr:
+	uv run python -m quant_micro.studies.qr_study $(SRC)
+
+h4: passive qr
 
 ITCH_URL = https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH/07302019.NASDAQ_ITCH50.gz
 

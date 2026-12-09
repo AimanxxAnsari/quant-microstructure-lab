@@ -10,7 +10,7 @@ Design docs describe how each component works. Decision records (in
 | Units, timestamps, prices and data rules | [conventions.md](conventions.md) | all |
 | Order books: the L2 book, Kraken's checksum, Nasdaq ITCH 5.0 | [books.md](books.md) | H1 |
 | Recording: raw storage, the event log, verification while recording, data quality | [recording.md](recording.md) | H1 |
-| Order-flow simulation and execution: ITCH order events, passive orders and queue models, markouts | [execution.md](execution.md) | H4 |
+| Order-flow simulation and execution: ITCH order events, passive orders and queue models, markouts, the queue-reactive simulator | [execution.md](execution.md) | H4 |
 | Short-horizon prediction: features on a clock grid, walk-forward models, scores, the taker trading test | [prediction.md](prediction.md) | H3 |
 | Microstructure statistics: the tape, trade signs, spreads, order-flow imbalance, microprice, price impact, realised volatility, intraday patterns; sessions and the Kraken tape | [microstructure.md](microstructure.md) | H2 |
 
@@ -36,3 +36,4 @@ Design docs describe how each component works. Decision records (in
 | [0016](../decisions/ADR-0016-short-horizon-prediction.md) | H3 prediction: a 100 ms clock grid of H2 features without look-ahead, least squares, logistic regression and LightGBM, expanding walk-forward with purged targets | Event-time sampling rejected (latency is in ms); shuffled cross-validation rejected (leaks the future); no deep model on this little data |
 | [0017](../decisions/ADR-0017-taker-trading-test.md) | H3 trading test: a taker rule after a latency, one trade at a time, fixed thresholds, the break-even fee per side against Nasdaq and Kraken fees | A passive (maker) strategy left for H4 (queue position, adverse selection) |
 | [0018](../decisions/ADR-0018-passive-orders-and-queues.md) | H4.1 passive orders: the exact FIFO queue from ITCH order events, conservative and probabilistic queue models as a bracket, a market maker with an inventory limit and the H3 signal, markouts | Our own impact not modelled (orders of negligible size); a single fill model on L2 data rejected |
+| [0019](../decisions/ADR-0019-queue-reactive-simulator.md) | H4.2: queue-reactive Model I estimated from one-tick stretches, checked against mid moves, reversals, sign memory, queue sizes and replayed fill probabilities | Hawkes models rejected for now (fragile on this little data); the model's lack of order-flow memory stated as its known gap |
