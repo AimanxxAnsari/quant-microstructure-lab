@@ -71,3 +71,27 @@ order (H4.3). Both sources run through the same code. ADR-0018.
 - Checks: events classified and rates computed by hand on a small tape; the fill probability
   against an exact answer ((1/2)^(a+1) when each side only has market orders at equal rates);
   reversals near one half and reproducible runs for a symmetric memoryless chain.
+
+## Executing a large order (`execution.py`, `studies/execution_study.py`)
+- Parent orders buy or sell over 10 minutes in 10 slices, starting every 15 minutes inside each
+  session. Cost is the shortfall against the starting mid in bps.
+- `schedule(n, kappa_t)`: Almgren and Chriss's holdings X sinh(kappa (T - t)) / sinh(kappa T)
+  cut into n slices; kappa T = 0 is TWAP.
+- Replay: `taker_cost` buys at the ask (sells at the bid) prevailing at each slice's start,
+  weighted by the schedule; children are assumed no larger than the best queue, and our
+  orders cannot move the recorded book, so the replay prices spread and timing, not impact.
+  `passive_slices` (via `SliceEngine`, an extension of the passive replay engine) rests one
+  child through each slice with a queue model, rejoining when a better price appears, and
+  crosses at the slice's end if unfilled.
+- Simulator: `simulate_parent` runs the queue-reactive chain with our orders in it. A market
+  order takes units from the ask, walking up as levels empty under the model's theta rule; a
+  passive child joins the back of the bid queue, counts towards its size for the event rates,
+  fills unit by unit as sells reach it, and rejoins the new best if the mid moves up; each
+  parent starts after a minute of market time.
+- Comparison: every strategy runs on the same parents (replay) or the same random stream
+  (simulator), and is reported against TWAP as a paired difference with its standard error;
+  the simulated mid wanders by about 17 ticks over 10 minutes, so unpaired means would hide
+  differences of a basis point.
+- Checks: the schedule against its closed form; taker cost and passive slices by hand; buying
+  through a simulated book with an exact answer; seeded runs reproduce; a larger order costs
+  more.

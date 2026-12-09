@@ -225,8 +225,8 @@ def _check(tape: TapeData, model: str, orders: dict[str, Array] | None) -> None:
         raise DataInputError("the exact queue needs order events (ITCH)")
 
 
-class _Engine:
-    """The replay loop (see ``simulate``)."""
+class ReplayEngine:
+    """The replay loop (see ``simulate``); ``execution`` extends it for child orders."""
 
     def __init__(self, tape: TapeData, model: str, rules: Rules,
                  orders: dict[str, Array] | None, start_ns: int, end_ns: int) -> None:  # fmt: skip
@@ -356,7 +356,7 @@ def simulate(tape: TapeData, model: str, rules: Rules, orders: dict[str, Array] 
              start_ns: int | None = None, end_ns: int | None = None) -> Fills:  # fmt: skip
     """Replay the book with our resting orders; quote only in [start_ns, end_ns)."""
     _check(tape, model, orders)
-    e = _Engine(tape, model, rules, orders, tape.open_ns if start_ns is None else start_ns,
+    e = ReplayEngine(tape, model, rules, orders, tape.open_ns if start_ns is None else start_ns,
                 tape.close_ns if end_ns is None else end_ns)  # fmt: skip
     return e.run(merged_events(tape, orders))
 
