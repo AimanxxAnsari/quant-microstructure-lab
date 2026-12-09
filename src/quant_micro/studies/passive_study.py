@@ -3,13 +3,13 @@
     uv run python -m quant_micro.studies.passive_study [--source kraken]   (after make predict)
 
 One order of negligible size rests at the best bid and one at the best ask, rejoining the back
-of the queue after a latency whenever the best price changes, at most ``MAX_INVENTORY`` units
+of the queue after a latency when a better price appears, at most ``MAX_INVENTORY`` units
 long or short (``passive.simulate``). Queue models: exact (ITCH only), conservative and
 probabilistic. Optionally the H3 least-squares 1 s prediction (out of sample) skips the side it
 expects to be picked off. Everything runs over the H3 test blocks, so the signal is never
 in sample, and every variant covers the same period.
 
-Per fill, in bps of the price: the half-spread earned against the mid just before, and the
+Per fill, in bps of the price: half the spread our order quoted just before it filled, and the
 markout, the mid 1, 10 and 60 s later against the fill price. A maker breaks even at a fee per
 fill equal to the 60 s markout; a negative markout needs a rebate that large.
 """
@@ -38,6 +38,7 @@ HORIZONS_NS = (S, 10 * S, 60 * S)
 LATENCIES_MS = (0, 50, 250)
 THRESHOLDS = (None, 0.0, 0.1, 0.25, 0.5)  # None: no signal
 MAX_INVENTORY = 10
+HALF = "half the quoted spread at the fill (bps)"
 NASDAQ_TOP_CREDIT = 0.00305  # $ per share for adding liquidity, top tier (SEC 34-87708)
 KRAKEN_MAKER_BPS = {"entry tier": 40.0, "$100K+ a month": 12.0, "top tier": 0.0}
 
@@ -103,7 +104,7 @@ def _model_table(res: dict[str, Any]) -> str:
                          *(f"{c[f'{h // S}s']:+.3f} +- {c[f'{h // S}s_se']:.3f}"
                            for h in HORIZONS_NS)])  # fmt: skip
     first = "stock" if res["source"] == "itch" else "pair"
-    return md_table([first, "queue model", "fills", "half-spread earned (bps)",
+    return md_table([first, "queue model", "fills", HALF,
                      *(f"markout at {h // S} s (bps)" for h in HORIZONS_NS)], rows)  # fmt: skip
 
 
@@ -122,7 +123,7 @@ def _signal_table(res: dict[str, Any]) -> str:
                          f"{c['fills']:,}", f"{c['edge']:+.3f}", f"{c['1s']:+.3f}",
                          f"{c['60s']:+.3f} +- {c['60s_se']:.3f}"])  # fmt: skip
     first = "stock" if res["source"] == "itch" else "pair"
-    return md_table([first, f"quoting ({m} queue)", "fills", "half-spread earned (bps)",
+    return md_table([first, f"quoting ({m} queue)", "fills", HALF,
                      "markout at 1 s (bps)", "markout at 60 s (bps)"], rows)  # fmt: skip
 
 
@@ -197,11 +198,15 @@ def _fee_text(res: dict[str, Any]) -> str:
             credit = 1e4 * NASDAQ_TOP_CREDIT / c["price"]
             net = c["60s"] + credit
             out.append(f"{sym} {c['60s']:+.3f} + {credit:.3f} = {net:+.3f}")
+        nets = [_cell(res, sym, m, 0, None)["60s"] + 1e4 * NASDAQ_TOP_CREDIT
+                / _cell(res, sym, m, 0, None)["price"] for sym in res["symbols"]]  # fmt: skip
+        verdict = ("even at the top tier the credit leaves a loss" if max(nets) < 0 else
+                   "at the top tier the credit turns the loss into a gain" if min(nets) > 0
+                   else "at the top tier the credit roughly cancels the loss")  # fmt: skip
         return (
             "- Nasdaq paid makers a credit, up to $0.00305 a share at its top tier in 2019 "
             "(lower tiers paid less). Added to the 60 s markout without the signal it gives "
-            f"{'; '.join(out)} bps a fill: at the top tier the credit is about the size of "
-            "the adverse selection, so whether this pays depends on the member's tier."
+            f"{'; '.join(out)} bps a fill: {verdict}."
         )
     best = max(((sym, th) for sym in res["symbols"] for th in THRESHOLDS),
                key=lambda x: _cell(res, x[0], m, 0, x[1])["60s"])  # fmt: skip
@@ -254,9 +259,10 @@ def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
 def _intro() -> str:
     return (
         f"One order of negligible size rests at the best bid and one at the best ask, "
-        f"rejoining the back of the queue whenever the best price changes, at most "
+        f"rejoining the back of the queue when a better price appears (an order left alone at "
+        f"its price stays, and fills at the next order to reach it), at most "
         f"{MAX_INVENTORY} units long or short. Everything runs over the H3 test blocks, so the "
-        "signal is out of sample. Per fill: the half-spread earned against the mid just "
+        "signal is out of sample. Per fill: half the spread our order quoted just "
         "before it, and the markout, the mid 1, 10 and 60 s later against the fill price, in "
         "bps; the difference is adverse selection. Our own orders are too small to move the "
         "book, which is replayed as recorded."
@@ -318,12 +324,14 @@ def _vs_itch(res: dict[str, Any], itch: dict[str, Any] | None) -> str:
     k = [-_cell(res, s, "conservative", 0, None)["1s"] for s in res["symbols"]]
     i = [-_cell(itch, s, "exact", 0, None)["1s"] for s in itch["symbols"]]
     e = [_cell(res, s, "conservative", 0, None)["edge"] for s in res["symbols"]]
+    ie = [_cell(itch, s, "exact", 0, None)["edge"] for s in itch["symbols"]]
     return (
         f"- Without the signal the 1 s markout is -{max(k):.2f} to -{min(k):.2f} bps a fill "
         f"here against -{max(i):.2f} to -{min(i):.2f} on the ITCH day, "
-        f"{min(k) / max(i):.1f} to {max(k) / min(i):.1f} times as bad: the half-spread earned "
-        f"({min(e):.2f} to {max(e):.2f} bps) is larger here, but the move against the maker "
-        "after a fill is larger still."
+        f"{min(k) / max(i):.1f} to {max(k) / min(i):.1f} times as bad, while half the quoted "
+        f"spread at a fill is {min(e):.2f} to {max(e):.2f} bps here against "
+        f"{min(ie):.2f} to {max(ie):.2f}: the move against the maker after a fill grows more "
+        "than the spread it earns."
     )
 
 
