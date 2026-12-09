@@ -1,9 +1,12 @@
 """Passive orders replayed against a recorded book, with queue position (H4.1).
 
 The strategy rests one order of negligible size at the best bid and one at the best ask.
-Whenever the best price on a side changes, or a rule says not to quote that side, the order is
-cancelled; a new one joins the back of the queue at the best price ``latency`` later. A fill
-ends the order and the side rejoins the same way. Our orders are too small to change the book,
+When a better price appears on its side, or a rule says not to quote that side, the order is
+cancelled; a new one joins the back of the queue at the best price ``latency`` later. When the
+recorded best moves to a worse price, every other order at ours has gone and ours, which the
+recording does not contain, is alone at the best: it stays, and fills at the next trade or
+resting order on the other side that reaches its price. A fill ends the order and the side
+rejoins the same way. Our orders are too small to change the book,
 so the recorded book is replayed as it was (our own impact is not modelled).
 
 Where our order sits in the queue decides when it fills. Three queue models:
@@ -45,6 +48,10 @@ class Conservative:
     def __init__(self, side: int, price: int, level: float) -> None:
         self.side, self.price, self.ahead, self.level = side, price, float(level), float(level)
         self.traded = 0.0  # trade size at our price not yet seen in a level update
+
+    def queued(self) -> float:
+        """Size ahead of us."""
+        return self.ahead
 
     def trade(self, price: int, size: float) -> bool:
         """A trade hitting our side; True if it fills us."""
@@ -97,6 +104,9 @@ class Exact:
     def __init__(self, side: int, price: int, ahead: dict[int, int]) -> None:
         self.side, self.price = side, price
         self.ahead = dict(ahead)  # ref -> shares still ahead of us
+
+    def queued(self) -> float:
+        return float(sum(self.ahead.values()))
 
     def trade(self, price: int, size: float) -> bool:
         return False  # executions arrive as order events
@@ -178,6 +188,9 @@ class Fills:
     price: list[int] = field(default_factory=list)
     session: list[int] = field(default_factory=list)
     joins: int = 0  # orders placed
+    join_level: list[float] = field(default_factory=list)  # size ahead when each joined
+    join_filled: list[bool] = field(default_factory=list)  # whether that order filled
+    join_spread: list[int] = field(default_factory=list)  # spread when it joined, price units
 
     def add(self, ts: int, side: int, price: int, session: int) -> None:
         self.ts.append(ts)
@@ -230,6 +243,7 @@ class _Engine:
         self.levels: dict[tuple[int, int], dict[int, int]] = {}
         self.where: dict[int, tuple[int, int]] = {}  # ref -> (side, price)
         self.queue: dict[int, Queue | None] = {BID: None, ASK: None}
+        self.current: dict[int, int] = {BID: -1, ASK: -1}  # join index of each resting order
         self.pending: dict[int, int | None] = {BID: None, ASK: None}
         self.inventory = 0
         self.fills = Fills()
@@ -244,8 +258,8 @@ class _Engine:
             want = (price > 0 and self.start <= ts < self.end
                     and self.rules.allowed(side, ts, self.inventory))  # fmt: skip
             q = self.queue[side]
-            if q is not None and (not want or q.price != price):
-                self.queue[side] = None
+            if q is not None and (not want or (price - q.price) * side > 0):
+                self.queue[side] = None  # a better price appeared, or a rule says stop
             if want and self.queue[side] is None and self.pending[side] is None:
                 self.pending[side] = ts + self.rules.latency_ns
 
@@ -259,13 +273,19 @@ class _Engine:
             price, size = self.best(side)
             if price > 0 and self.rules.allowed(side, ts, self.inventory):
                 refs = self.levels.get((side, price), {})
-                self.queue[side] = self.factory(side, price, size, refs)
+                queue = self.factory(side, price, size, refs)
+                self.queue[side] = queue
                 self.fills.joins += 1
+                self.current[side] = len(self.fills.join_level)
+                self.fills.join_level.append(queue.queued())
+                self.fills.join_spread.append(self.top[2] - self.top[0])
+                self.fills.join_filled.append(False)
 
     def fill(self, side: int, ts: int) -> None:
         q = self.queue[side]
         assert q is not None
         self.fills.add(ts, side, q.price, self.session)
+        self.fills.join_filled[self.current[side]] = True
         self.inventory += side
         self.queue[side] = None
         self.decide(ts)
@@ -309,8 +329,16 @@ class _Engine:
         for side in (BID, ASK):
             q = self.queue[side]
             price, size = self.best(side)
-            if q is not None and q.price == price:
+            if q is None:
+                continue
+            other, _ = self.best(-side)
+            if other > 0 and (other - q.price) * side <= 0:
+                self.fill(side, ts)  # an order on the other side reached our price
+                continue
+            if q.price == price:
                 q.update(size)
+            elif (price - q.price) * side < 0:
+                q.update(0.0)  # everyone else at our price has gone: we are alone
         self.decide(ts)
 
     def run(self, events: Array) -> Fills:
@@ -334,19 +362,33 @@ def simulate(tape: TapeData, model: str, rules: Rules, orders: dict[str, Array] 
 
 
 def markouts(tape: TapeData, fills: Fills, horizons_ns: tuple[int, ...]) -> dict[str, Array]:
-    """Per fill, in bps of the fill price: ``edge``, the half-spread earned against the mid
-    just before the fill, side (M - P) / P; and for each horizon h, the result if the position
-    is valued at the mid h later, side (M_h - P) / P (NaN past the session's known book). The
-    difference between the two is what the market took back: adverse selection."""
+    """Per fill, in bps of the fill price: ``edge``, half the spread our order quoted just
+    before it filled, side (M - P) / P, with M the mid between our price and the best on the
+    other side (our order may be better than the recorded best, which does not contain it);
+    and for each horizon h, the result if the position is valued at the recorded mid h later,
+    side (M_h - P) / P (NaN past the session's known book). The difference between the two is
+    what the market took back: adverse selection."""
     a = fills.arrays()
     if a["ts"].size == 0:
         return {"edge": np.array([]), **{f"{h / 1e9:g}s": np.array([]) for h in horizons_ns}}
     price = a["price"].astype(float)
-    out = {"edge": a["side"] * (_mid(tape, a["ts"] - 1, a["session"]) - price) / price * 1e4}
+    out = {"edge": a["side"] * (_our_mid(tape, a, price) - price) / price * 1e4}
     for h in horizons_ns:
         out[f"{h / 1e9:g}s"] = (
             a["side"] * (_mid(tape, a["ts"] + h, a["session"]) - price) / price * 1e4
         )
+    return out
+
+
+def _our_mid(tape: TapeData, a: dict[str, Array], price: Array) -> Array:
+    """Mid between our price and the other side's best just before each fill."""
+    i = quote_at(tape, a["ts"] - 1, a["session"])
+    j = np.maximum(i, 0)
+    bid, ask = tape.quotes["bid"][j].astype(float), tape.quotes["ask"][j].astype(float)
+    own_bid = np.where(a["side"] == BID, np.maximum(bid, price), bid)
+    own_ask = np.where(a["side"] == ASK, np.where(ask > 0, np.minimum(ask, price), price), ask)
+    out: Array = np.where((i >= 0) & (own_bid > 0) & (own_ask > 0), (own_bid + own_ask) / 2,
+                          np.nan)  # fmt: skip
     return out
 
 
