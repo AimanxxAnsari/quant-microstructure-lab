@@ -197,7 +197,7 @@ class SimPath:
     stationary: Array  # share of time at each size, both sides pooled
 
 
-class _Sim:
+class Chain:
     """One run of the chain (``simulate``, ``fill_probability``)."""
 
     def __init__(self, model: Model, seed: int) -> None:
@@ -225,7 +225,7 @@ def simulate(model: Model, seconds: float, seed: int = 7) -> SimPath:
     """Run the chain for ``seconds`` of one-tick time from a restart after a move."""
     if seconds <= 0:
         raise InvalidParameterError("seconds must be positive")
-    s = _Sim(model, seed)
+    s = Chain(model, seed)
     q = list(s.restart_moved())  # bid, ask
     t, moves, last, rev = 0.0, 0, 0, []
     signs: list[int] = []
@@ -265,7 +265,7 @@ def fill_probability(model: Model, ahead: int, trials: int = 2000, seed: int = 7
     front, and fill us once nothing is ahead."""
     if ahead < 1 or trials < 1:
         raise InvalidParameterError("need ahead >= 1 and trials >= 1")
-    s = _Sim(model, seed)
+    s = Chain(model, seed)
     p = model.stationary[1:] / model.stationary[1:].sum()
     filled = 0
     for _ in range(trials):
@@ -273,7 +273,7 @@ def fill_probability(model: Model, ahead: int, trials: int = 2000, seed: int = 7
     return filled / trials
 
 
-def _one_order(s: _Sim, ahead: int, ask: int) -> int:
+def _one_order(s: Chain, ahead: int, ask: int) -> int:
     """1 if our bid fills before the best bid moves, else 0. Our order keeps the level alive:
     while it is alone it counts as one unit, a market order fills it, and there is no one
     else's order to cancel."""
