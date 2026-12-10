@@ -3,12 +3,14 @@
     uv run python scripts/cpp_check.py data/itch/07302019.NASDAQ_ITCH50.gz AAPL MSFT
     uv run python scripts/cpp_check.py data/itch/07302019.NASDAQ_ITCH50.gz   # whole market
 
-Reads the file several times: once only to decompress and frame it (the floor under any scan),
-then a scan with each book. With symbols, each book runs with and without the tape, and the
-books must end the day with the same orders, levels, counters and crosses and record identical
-quotes, trades and order events, row for row (reports/cpp_check.json). With no symbols, every
-symbol in the Stock Directory gets a book, without the tape, and every book's end-of-day state
-must agree (reports/cpp_check_market.json; the Python run takes several minutes). Reports hold
+Reads the file several times: once only to decompress and frame it (the floor under any
+scan), then a scan with each book. With symbols, each book runs with and without the tape,
+and the fast book once more with worker threads; all must end the day with the same orders,
+levels, counters and crosses and record identical quotes, trades and order events, row for
+row (reports/cpp_check.json). With no symbols, every symbol in the Stock Directory gets a book,
+without the tape; the fast book also runs with 1 to 10 worker threads, and every book's
+end-of-day state in every run must agree with the Python book
+(reports/cpp_check_market.json; the Python run takes about 12 minutes). Reports hold
 statistics only; the ITCH file itself is never committed. Exits 1 if anything differs.
 """
 
@@ -29,6 +31,8 @@ from quant_micro import _cpp
 from quant_micro.itch import ORDER_COLS, OrderBook, from_cpp, scan
 
 BACKENDS = {"reference": _cpp.scan_reference, "fast": _cpp.scan_fast}
+WORKERS = (1, 2, 3, 4, 6, 8, 10)  # whole market: the fast book with this many book threads
+TWO_SYMBOL_WORKERS = 4
 
 
 def timed[T](label: str, f: Callable[[], T], log: dict[str, float]) -> T:
@@ -77,6 +81,17 @@ def market(path: str) -> int:
     n = timed("read only (C++: decompress and frame)", lambda: _cpp.count_messages(path), times)
     runs = {name: timed(f"C++ {name} book", partial(f, path, [], False), times)
             for name, f in BACKENDS.items()}  # fmt: skip
+    parallel: dict[str, dict[str, float]] = {}
+    for w in WORKERS:
+        name = f"fast, {w} workers"
+        r = timed(f"C++ {name}", partial(_cpp.scan_fast, path, [], False, w), times)
+        load = r["worker_messages"]
+        parallel[str(w)] = {
+            "reader_seconds": r["reader_seconds"],
+            "reader_wait_seconds": r["reader_wait_seconds"],
+            "busiest_worker_vs_even": max(load) * len(load) / sum(load),
+        }
+        runs[name] = r
     py = timed("Python book", lambda: scan(path, ()), times)
     names = list(py.books)
     agree = {name: sum(book_state(from_cpp(r["books"][s])) == book_state(py.books[s])
@@ -89,7 +104,7 @@ def market(path: str) -> int:
            "machine": f"{platform.machine()} {platform.system()} {platform.release()}",
            "python": platform.python_version(), "seconds": times,
            "million_messages_a_second": {k: n / v / 1e6 for k, v in times.items()},
-           "books_agreeing_with_python": agree,
+           "books_agreeing_with_python": agree, "workers": parallel,
            "totals": {"orders_left": sum(len(b.orders) for b in books),
                       "problems": sum(sum(b.problems.values()) for b in books),
                       "crossed_in_market_hours": sum(b.crossed_events for b in books),
@@ -114,6 +129,10 @@ def main(path: str, symbols: tuple[str, ...]) -> int:
         timed(f"C++ {name} book", partial(f, path, list(symbols), False), times)
         runs[name] = timed(f"C++ {name} book with tape", partial(f, path, list(symbols), True),
                            times)  # fmt: skip
+    name = f"fast, {TWO_SYMBOL_WORKERS} workers"
+    runs[name] = timed(f"C++ {name}, with tape",
+                       partial(_cpp.scan_fast, path, list(symbols), True, TWO_SYMBOL_WORKERS),
+                       times)  # fmt: skip
     timed("Python book", lambda: scan(path, symbols), times)
     py = timed("Python book with tape", lambda: scan(path, symbols, tape=True), times)
     timed("convert C++ result to Python objects",

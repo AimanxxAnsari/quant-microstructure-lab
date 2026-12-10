@@ -27,6 +27,13 @@ def _check(read: float, ref: float, fast: float, py: float, books: int) -> dict[
             "machine": "arm64 Darwin", "python": "3.12"}  # fmt: skip
 
 
+def _with_workers(market: dict[str, Any], sweep: dict[int, float]) -> None:
+    for w, sec in sweep.items():
+        market["seconds"][f"C++ fast, {w} workers"] = sec
+    stats = {"reader_wait_seconds": 0.05, "busiest_worker_vs_even": 1.2}
+    market["workers"] = {str(w): {"reader_seconds": sec, **stats} for w, sec in sweep.items()}
+
+
 def _res(market_fast: float) -> dict[str, Any]:
     two = _check(11.4, 12.0, 11.9, 138.0, 2)
     rows = {"quotes_rows": 10, "trades_rows": 5, "orders_rows": 20}
@@ -34,6 +41,7 @@ def _res(market_fast: float) -> dict[str, Any]:
     market = _check(11.6, 106.0, market_fast, 700.0, 8849)
     market["books_agreeing_with_python"] = {"reference": 8849, "fast": 8849}
     market["totals"] = {"orders_left": 0, "problems": 0, "crossed_in_market_hours": 485}
+    _with_workers(market, {1: 38.0, 2: 14.0, 3: 12.3, 4: 12.0, 10: 12.6})
     return {"two": two, "market": market, "bench": C.bench_summary(_raw())}
 
 
@@ -54,3 +62,22 @@ def test_summary_follows_the_numbers() -> None:
     assert "A smaller gain than on the whole market" in text  # 1.6 to 1.8 times < 3.2 times
     # if the whole-market gain were smaller than the benchmark's, the sentence goes
     assert "A smaller gain" not in "\n".join(C._summary(_res(market_fast=80.0)))
+
+
+def test_parallel_summary_follows_the_sweep() -> None:
+    res = _res(market_fast=41.4)
+    text = "\n".join(C._summary(res))
+    # 41.4 / 12.0 = 3.45, stored just below; 700 / 12.0 = 58.3
+    assert "from 41.4 s on one thread to 12.0 s with 4 workers (3.4 times; 58 times" in text
+    assert "level with reading the file alone (11.6 s)" in text  # 0.4 s is within 5%
+    assert "From 3 workers on it stays within 5% of that" in text  # 12.3 <= 12.0 * 1.05
+    assert "(0.1 s at 3, 0.05 s at 10)" in text
+    _with_workers(res["market"], {3: 11.5, 4: 11.7})  # below the read-only time: no sign flip
+    assert "level with reading the file alone (11.6 s)" in "\n".join(C._summary(res))
+    _with_workers(res["market"], {3: 14.4, 4: 14.0})  # well above it
+    assert "2.4 s above reading the file alone (11.6 s)" in "\n".join(C._summary(res))
+    assert "One worker is not free: the scan then takes 38.0 s" in text  # 38.0 > 29.8 inline
+    assert "at 10 workers the busiest carries 1.20" in text
+    assert C._stages(_res(41.4)["market"])["C++ fast book, 4 workers"] == 12.0
+    _with_workers(res["market"], {1: 20.0, 4: 12.0})  # a cheap hand-off: no such sentence
+    assert "One worker is not free" not in "\n".join(C._summary(res))

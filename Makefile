@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive qr execution h4 cpp-test cpp-check cpp-bench cpp-report h5
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive qr execution h4 cpp-test cpp-tsan cpp-check cpp-bench cpp-report h5
 
 install:
 	uv sync --all-groups
@@ -84,6 +84,11 @@ cpp-test:
 	uv run cmake -B build/cpp -DCMAKE_BUILD_TYPE=Debug -DQML_WERROR=ON -DQML_SANITIZE=ON
 	uv run cmake --build build/cpp -j
 	uv run ctest --test-dir build/cpp --output-on-failure
+
+cpp-tsan:
+	uv run cmake -B build/tsan -DCMAKE_BUILD_TYPE=Debug -DQML_WERROR=ON -DQML_SANITIZE_THREAD=ON
+	uv run cmake --build build/tsan -j
+	TSAN_OPTIONS=halt_on_error=1 uv run ctest --test-dir build/tsan --output-on-failure
 
 cpp-check:
 	uv run python scripts/cpp_check.py $(ITCH_DAY) AAPL MSFT

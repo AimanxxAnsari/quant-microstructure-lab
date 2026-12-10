@@ -88,16 +88,23 @@ class BasicBook {
 
   // Applies one message of this symbol (without its 2-byte length prefix).
   void on_message(itch::Bytes msg) {
-    if (msg.size() < itch::kHeader) {
-      throw DataInputError("message shorter than the ITCH header: " + std::to_string(msg.size()) +
-                           " bytes");
-    }
-    itch::check_length(msg);
+    validate(msg);
     ++counts_[msg[0]];
     now_ = itch::timestamp(msg);
     if (tape_) ++tape_->seq;
     apply(msg);
     record_top();
+  }
+
+  // Every check on a message that can raise, without touching any book. The parallel scan runs
+  // it on the reading thread, so errors are raised there, in file order.
+  static void validate(itch::Bytes msg) {
+    if (msg.size() < itch::kHeader) {
+      throw DataInputError("message shorter than the ITCH header: " + std::to_string(msg.size()) +
+                           " bytes");
+    }
+    itch::check_length(msg);
+    if (msg[0] == 'A' || msg[0] == 'F') side_of(msg[19]);
   }
 
   // Adds a displayed order; a reference already on the book is counted, not

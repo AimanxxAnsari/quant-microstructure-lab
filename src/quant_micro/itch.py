@@ -289,7 +289,7 @@ BACKENDS: tuple[Backend, ...] = ("python", "cpp", "cpp-reference")
 
 
 def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False,
-         backend: Backend = "python") -> ScanResult:  # fmt: skip
+         backend: Backend = "python", workers: int = 0) -> ScanResult:  # fmt: skip
     """Read a whole ITCH file and build an order book for each of ``symbols``, or with no
     symbols for every symbol in the Stock Directory (named without padding, in directory
     order); with ``tape``, each book also records its quotes and trades (``Tape``).
@@ -298,21 +298,30 @@ def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False,
     ``quant_micro._cpp`` (H5, ADR-0021) with its fast storage (``"cpp"``) or its plain
     reference storage (``"cpp-reference"``). All three give the same result, checked message
     by message in tests/test_cpp_book.py and on a full day by scripts/cpp_check.py.
+
+    ``workers`` (C++ only): with 0 the books run on one thread; with n >= 1 one thread reads
+    and n threads run the books, each book on one of them, with the same result (H5.4,
+    ADR-0022).
     """
+    if workers < 0 or (workers and backend == "python"):
+        raise InvalidParameterError(
+            f"workers must be 0 for the Python book and 0 or more for C++, got {workers}"
+        )
     if backend == "python":
         return _scan_python(path, symbols, tape)
     if backend in ("cpp", "cpp-reference"):
-        return _scan_cpp(path, symbols, tape, fast=backend == "cpp")
+        return _scan_cpp(path, symbols, tape, fast=backend == "cpp", workers=workers)
     raise InvalidParameterError(f"backend must be one of {BACKENDS}, got {backend!r}")
 
 
-def _scan_cpp(path: Path | str, symbols: tuple[str, ...], tape: bool, fast: bool) -> ScanResult:
+def _scan_cpp(path: Path | str, symbols: tuple[str, ...], tape: bool, fast: bool,
+              workers: int) -> ScanResult:  # fmt: skip
     from quant_micro import _cpp
 
     if not Path(path).is_file():
         raise FileNotFoundError(path)
     run = _cpp.scan_fast if fast else _cpp.scan_reference
-    raw = run(str(path), list(symbols), tape)
+    raw = run(str(path), list(symbols), tape, workers)
     books = {s: from_cpp(b) for s, b in raw["books"].items()}
     return ScanResult(books, raw["messages"], Counter(raw["by_type"]), raw["system_events"])
 
