@@ -48,7 +48,8 @@ class GzReader {
   // error or a file that ends inside a message.
   bool next(Chunk& out) {
     for (;;) {
-      std::memcpy(out.bytes.get(), carry_.data(), carry_.size());
+      // memcpy from an empty vector's data() (null) is undefined even for 0 bytes.
+      if (!carry_.empty()) std::memcpy(out.bytes.get(), carry_.data(), carry_.size());
       const std::size_t have = carry_.size();
       const int got = gzread(file_.get(), out.bytes.get() + have, static_cast<unsigned>(kChunk));
       if (got < 0) {
