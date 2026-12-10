@@ -8,7 +8,10 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include "qml/fast_storage.hpp"
 
 namespace qml {
 namespace {
@@ -66,8 +69,8 @@ ScanResult<Storage> scan(const std::string& path, const std::vector<std::string>
                          bool with_tape) {
   using Book = BasicBook<Storage>;
   ScanResult<Storage> res;
-  // Each symbol as the 8-byte field, space padded; a longer one can never
-  // match.
+  const bool whole_market = symbols.empty();
+  // Each symbol as the 8-byte field, space padded; a longer one can never match.
   std::vector<std::optional<std::array<char, 8>>> padded;
   for (const auto& s : symbols) {
     res.books.push_back(std::make_unique<Book>(s, with_tape));
@@ -82,6 +85,8 @@ ScanResult<Storage> scan(const std::string& path, const std::vector<std::string>
   }
   std::vector<Book*> by_locate(1U << 16, nullptr);
   std::vector<bool> found(symbols.size(), false);
+  std::unordered_map<std::string, Book*> by_name;  // whole market: a symbol listed twice
+  bool market_open = false;
 
   for_each_message(path, [&](itch::Bytes msg) {
     ++res.messages;
@@ -92,10 +97,23 @@ ScanResult<Storage> scan(const std::string& path, const std::vector<std::string>
       const char code = static_cast<char>(msg[11]);
       res.system_events.emplace_back(itch::timestamp(msg), code);
       if (code == 'Q' || code == 'M') {
-        for (auto& b : res.books) b->in_market_hours = code == 'Q';
+        market_open = code == 'Q';
+        for (auto& b : res.books) b->in_market_hours = market_open;
       }
     } else if (msg[0] == 'R') {
       itch::check_length(msg);
+      if (whole_market) {
+        std::string name(reinterpret_cast<const char*>(msg.data() + 11), 8);
+        name.erase(name.find_last_not_of(' ') + 1);
+        Book*& book = by_name[name];
+        if (book == nullptr) {
+          res.books.push_back(std::make_unique<Book>(name, with_tape));
+          book = res.books.back().get();
+          book->in_market_hours = market_open;
+        }
+        by_locate[itch::locate(msg)] = book;
+        return;
+      }
       for (std::size_t i = 0; i < padded.size(); ++i) {
         if (padded[i] && std::memcmp(msg.data() + 11, padded[i]->data(), 8) == 0) {
           by_locate[itch::locate(msg)] = res.books[i].get();
@@ -125,5 +143,7 @@ std::int64_t count_messages(const std::string& path) {
 
 template ScanResult<StdStorage> scan<StdStorage>(const std::string&,
                                                  const std::vector<std::string>&, bool);
+template ScanResult<FastStorage> scan<FastStorage>(const std::string&,
+                                                   const std::vector<std::string>&, bool);
 
 }  // namespace qml

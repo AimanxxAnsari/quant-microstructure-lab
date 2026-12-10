@@ -23,6 +23,9 @@ struct ScanResult {
   std::vector<std::pair<std::int64_t, char>> system_events;  // (timestamp ns, event code)
 };
 
+// With no symbols, builds a book for every symbol in the Stock Directory, named without the
+// padding, in directory order.
+//
 // Raises DataInputError on a bad length, a truncated file, a gzip error or a
 // symbol missing from the Stock Directory, with the same wording as the Python
 // scan.

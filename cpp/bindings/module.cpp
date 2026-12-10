@@ -18,6 +18,7 @@
 
 #include "qml/book.hpp"
 #include "qml/errors.hpp"
+#include "qml/fast_storage.hpp"
 #include "qml/scan.hpp"
 #include "qml/storage.hpp"
 
@@ -163,7 +164,10 @@ PYBIND11_MODULE(_cpp, m) {
   m.doc() = "C++ port of the ITCH 5.0 order-by-order book in quant_micro.itch";
   register_errors();
   bind_book<qml::StdStorage>(m, "ReferenceBook");
+  bind_book<qml::FastStorage>(m, "FastBook");
   m.def("scan_reference", &scan<qml::StdStorage>, py::arg("path"), py::arg("symbols"),
+        py::arg("tape") = false);
+  m.def("scan_fast", &scan<qml::FastStorage>, py::arg("path"), py::arg("symbols"),
         py::arg("tape") = false);
   m.def(
       "count_messages",

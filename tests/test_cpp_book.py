@@ -21,7 +21,7 @@ from hypothesis import strategies as st
 
 from quant_micro import _cpp
 from quant_micro.errors import DataInputError, InvalidParameterError
-from quant_micro.itch import ORDER_COLS, OrderBook, scan
+from quant_micro.itch import BACKENDS, ORDER_COLS, Backend, OrderBook, Tape, scan
 from tests.test_itch import (
     _hdr,
     _u,
@@ -76,7 +76,11 @@ MESSAGES = st.one_of(
 STREAMS = st.lists(MESSAGES, max_size=120)
 
 
-def state(book: OrderBook | _cpp.ReferenceBook) -> dict[str, Any]:
+CPP_BOOKS = (_cpp.ReferenceBook, _cpp.FastBook)
+CPP_BACKENDS: tuple[Backend, ...] = ("cpp", "cpp-reference")
+
+
+def state(book: OrderBook | _cpp.CppBook) -> dict[str, Any]:
     """Everything a book knows, in plain Python types."""
     if isinstance(book, OrderBook):
         orders = {r: (o.side, o.price, o.shares) for r, o in book.orders.items()}
@@ -90,7 +94,7 @@ def state(book: OrderBook | _cpp.ReferenceBook) -> dict[str, Any]:
             "hidden": book.hidden_shares, "crosses": list(book.crosses)}  # fmt: skip
 
 
-def tape_of(book: OrderBook | _cpp.ReferenceBook) -> dict[str, Any]:
+def tape_of(book: OrderBook | _cpp.CppBook) -> dict[str, Any]:
     if isinstance(book, OrderBook):
         t = book.tape
         assert t is not None
@@ -104,18 +108,21 @@ def tape_of(book: OrderBook | _cpp.ReferenceBook) -> dict[str, Any]:
 @settings(max_examples=400, derandomize=True, deadline=None)
 @given(STREAMS)
 def test_books_agree_after_every_message(stream: list[bytes | str]) -> None:
-    py, cpp = OrderBook("AAPL", tape=None), _cpp.ReferenceBook("AAPL", tape=True)
-    from quant_micro.itch import Tape
-
-    py.tape = Tape()
+    py = OrderBook("AAPL", tape=Tape())
+    cpps = [cls("AAPL", tape=True) for cls in CPP_BOOKS]
     for i, msg in enumerate(stream):
         if isinstance(msg, str):
-            py.in_market_hours = cpp.in_market_hours = msg == "open"
+            py.in_market_hours = msg == "open"
+            for c in cpps:
+                c.in_market_hours = py.in_market_hours
             continue
         py.on_message(msg)
-        cpp.on_message(msg)
-        assert state(cpp) == state(py), f"books differ after message {i}: {msg!r}"
-    assert tape_of(cpp) == tape_of(py)
+        want = state(py)
+        for c in cpps:
+            c.on_message(msg)
+            assert state(c) == want, f"{type(c).__name__} differs after message {i}: {msg!r}"
+    for c in cpps:
+        assert tape_of(c) == tape_of(py)
 
 
 def _as_file(tmp: Path, stream: list[bytes | str]) -> Path:
@@ -132,15 +139,42 @@ def _as_file(tmp: Path, stream: list[bytes | str]) -> Path:
 def test_whole_file_scans_agree(tmp_path: Path, stream: list[bytes | str]) -> None:
     path = _as_file(tmp_path, stream)
     py = scan(path, ("AAPL", "MSFT"), tape=True, backend="python")
-    cpp = scan(path, ("AAPL", "MSFT"), tape=True, backend="cpp")
-    assert (cpp.messages, cpp.by_type, cpp.system_events) == (
-        py.messages, py.by_type, py.system_events)  # fmt: skip
-    for s in ("AAPL", "MSFT"):
-        a, b = cpp.books[s], py.books[s]
-        assert state(a) == state(b)
-        assert a.in_market_hours == b.in_market_hours
-        assert tape_of(a) == tape_of(b)
-        assert a.tape is not None and b.tape is not None and a.tape._top == b.tape._top
+    for backend in CPP_BACKENDS:
+        cpp = scan(path, ("AAPL", "MSFT"), tape=True, backend=backend)
+        assert (cpp.messages, cpp.by_type, cpp.system_events) == (
+            py.messages, py.by_type, py.system_events)  # fmt: skip
+        for s in ("AAPL", "MSFT"):
+            a, b = cpp.books[s], py.books[s]
+            assert state(a) == state(b)
+            assert a.in_market_hours == b.in_market_hours
+            assert tape_of(a) == tape_of(b)
+            assert a.tape is not None and b.tape is not None and a.tape._top == b.tape._top
+
+
+@settings(max_examples=30, derandomize=True, deadline=None,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])  # fmt: skip
+@given(STREAMS)
+def test_whole_market_scans_agree(tmp_path: Path, stream: list[bytes | str]) -> None:
+    path = _as_file(tmp_path, stream)
+    py = scan(path, (), backend="python")
+    for backend in CPP_BACKENDS:
+        cpp = scan(path, (), backend=backend)
+        assert list(cpp.books) == list(py.books) == ["AAPL", "MSFT"]
+        for s in py.books:
+            assert state(cpp.books[s]) == state(py.books[s])
+
+
+def test_whole_market_names_order_and_hours(tmp_path: Path) -> None:
+    # A symbol listed after the open starts in market hours; one listed twice keeps its book.
+    msgs = [directory(3, "ZZZ"), directory(4, "AB"), system("Q", 1), directory(5, "LATE"),
+            directory(6, "AB"), add(5, 1, "B", 10, "LATE", 100), add(5, 2, "S", 10, "LATE", 99),
+            add(6, 3, "B", 7, "AB", 50)]  # fmt: skip
+    path = write(tmp_path / "m.gz", msgs)
+    for backend in BACKENDS:
+        res = scan(path, (), backend=backend)
+        assert list(res.books) == ["ZZZ", "AB", "LATE"]
+        assert res.books["LATE"].crossed_events == 1
+        assert res.books["AB"].levels["B"] == {50: 7}
 
 
 def test_converted_book_keeps_working(tmp_path: Path) -> None:
@@ -154,11 +188,11 @@ def test_converted_book_keeps_working(tmp_path: Path) -> None:
 
 def _same_error(path: Path, symbols: tuple[str, ...]) -> str:
     messages = []
-    for backend in ("python", "cpp"):
+    for backend in BACKENDS:
         with pytest.raises(DataInputError) as err:
             scan(path, symbols, backend=backend)
         messages.append(str(err.value))
-    assert messages[0] == messages[1]
+    assert len(set(messages)) == 1
     return messages[0]
 
 
@@ -179,13 +213,14 @@ def test_bad_files_fail_the_same_way(tmp_path: Path) -> None:
 
 def test_cpp_book_rejects_what_python_cannot_parse() -> None:
     # Stricter than Python on input Python would crash on or misread: a bad side or length.
-    book = _cpp.ReferenceBook("AAPL")
-    with pytest.raises(DataInputError):
-        book.on_message(add(LOC, 1, "Z", 1, "AAPL", 1))
-    with pytest.raises(DataInputError):
-        book.on_message(add(LOC, 1, "B", 1, "AAPL", 1)[:-1])
-    with pytest.raises(DataInputError):
-        book.add(1, "X", 1, 1)
+    for cls in CPP_BOOKS:
+        book = cls("AAPL")
+        with pytest.raises(DataInputError):
+            book.on_message(add(LOC, 1, "Z", 1, "AAPL", 1))
+        with pytest.raises(DataInputError):
+            book.on_message(add(LOC, 1, "B", 1, "AAPL", 1)[:-1])
+        with pytest.raises(DataInputError):
+            book.add(1, "X", 1, 1)
 
 
 def test_count_messages(tmp_path: Path) -> None:

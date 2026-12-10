@@ -9,6 +9,7 @@
 
 #include "messages.hpp"
 #include "qml/book.hpp"
+#include "qml/fast_storage.hpp"
 #include "qml/storage.hpp"
 
 namespace {
@@ -26,7 +27,7 @@ class BookTest : public ::testing::Test {
   Levels levels(Side s) const { return book.storage().levels(s); }
 };
 
-using Storages = ::testing::Types<StdStorage>;
+using Storages = ::testing::Types<StdStorage, FastStorage>;
 TYPED_TEST_SUITE(BookTest, Storages);
 
 TYPED_TEST(BookTest, FollowsEveryOrderMessage) {

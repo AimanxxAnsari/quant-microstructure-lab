@@ -9,6 +9,7 @@
 
 #include "messages.hpp"
 #include "qml/errors.hpp"
+#include "qml/fast_storage.hpp"
 #include "qml/scan.hpp"
 #include "qml/storage.hpp"
 
@@ -24,7 +25,7 @@ std::string temp_file(const std::string& name) {
 template <class Storage>
 class ScanTest : public ::testing::Test {};
 
-using Storages = ::testing::Types<StdStorage>;
+using Storages = ::testing::Types<StdStorage, FastStorage>;
 TYPED_TEST_SUITE(ScanTest, Storages);
 
 TYPED_TEST(ScanTest, BuildsOnlyTheChosenSymbols) {

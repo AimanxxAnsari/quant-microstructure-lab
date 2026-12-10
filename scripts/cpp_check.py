@@ -1,12 +1,15 @@
 """Check the C++ ITCH book against the Python book on a full day, and time both.
 
     uv run python scripts/cpp_check.py data/itch/07302019.NASDAQ_ITCH50.gz AAPL MSFT
+    uv run python scripts/cpp_check.py data/itch/07302019.NASDAQ_ITCH50.gz   # whole market
 
 Reads the file several times: once only to decompress and frame it (the floor under any scan),
-then a scan with each book, with and without the tape. The two books must end the day with the
-same orders, levels, counters and crosses, and record identical quotes, trades and order
-events, row for row. Writes timings and the comparison to reports/cpp_check.json (statistics
-only; the ITCH file itself is never committed). Exits 1 if anything differs.
+then a scan with each book. With symbols, each book runs with and without the tape, and the
+books must end the day with the same orders, levels, counters and crosses and record identical
+quotes, trades and order events, row for row (reports/cpp_check.json). With no symbols, every
+symbol in the Stock Directory gets a book, without the tape, and every book's end-of-day state
+must agree (reports/cpp_check_market.json; the Python run takes several minutes). Reports hold
+statistics only; the ITCH file itself is never committed. Exits 1 if anything differs.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import numpy as np
 from quant_micro import _cpp
 from quant_micro.itch import ORDER_COLS, OrderBook, from_cpp, scan
 
-BACKENDS = {"reference": _cpp.scan_reference}
+BACKENDS = {"reference": _cpp.scan_reference, "fast": _cpp.scan_fast}
 
 
 def timed[T](label: str, f: Callable[[], T], log: dict[str, float]) -> T:
@@ -53,11 +56,11 @@ def python_tape(b: OrderBook) -> dict[str, np.ndarray]:
                                        for c in ORDER_COLS]).reshape(-1, 7)}  # fmt: skip
 
 
-def cpp_tape(b: _cpp.ReferenceBook) -> dict[str, np.ndarray]:
+def cpp_tape(b: _cpp.CppBook) -> dict[str, np.ndarray]:
     return {"quotes": b.tape_quotes(), "trades": b.tape_trades(), "orders": b.tape_orders()}
 
 
-def compare(py: OrderBook, cpp: _cpp.ReferenceBook) -> dict[str, Any]:
+def compare(py: OrderBook, cpp: _cpp.CppBook) -> dict[str, Any]:
     """Which parts of one symbol's day agree, with row counts."""
     out: dict[str, Any] = {"state_equal": book_state(from_cpp(cpp)) == book_state(py)}
     a, b = python_tape(py), cpp_tape(cpp)
@@ -67,7 +70,42 @@ def compare(py: OrderBook, cpp: _cpp.ReferenceBook) -> dict[str, Any]:
     return out
 
 
+def market(path: str) -> int:
+    """Every symbol: end-of-day state of each C++ book against the Python book."""
+    times: dict[str, float] = {}
+    print(f"{Path(path).name}, whole market")
+    n = timed("read only (C++: decompress and frame)", lambda: _cpp.count_messages(path), times)
+    runs = {name: timed(f"C++ {name} book", partial(f, path, [], False), times)
+            for name, f in BACKENDS.items()}  # fmt: skip
+    py = timed("Python book", lambda: scan(path, ()), times)
+    names = list(py.books)
+    agree = {name: sum(book_state(from_cpp(r["books"][s])) == book_state(py.books[s])
+                       for s in names)
+             for name, r in runs.items()}  # fmt: skip
+    same = all(list(r["books"]) == names and r["messages"] == n for r in runs.values())
+    ok = same and py.messages == n and all(v == len(names) for v in agree.values())
+    books = py.books.values()
+    out = {"file": Path(path).name, "messages": n, "books": len(names),
+           "machine": f"{platform.machine()} {platform.system()} {platform.release()}",
+           "python": platform.python_version(), "seconds": times,
+           "million_messages_a_second": {k: n / v / 1e6 for k, v in times.items()},
+           "books_agreeing_with_python": agree,
+           "totals": {"orders_left": sum(len(b.orders) for b in books),
+                      "problems": sum(sum(b.problems.values()) for b in books),
+                      "crossed_in_market_hours": sum(b.crossed_events for b in books),
+                      "displayed_executed": sum(b.executed_shares for b in books),
+                      "hidden_executed": sum(b.hidden_shares for b in books)},
+           "all_equal": ok}  # fmt: skip
+    print(f"books agreeing with Python out of {len(names)}: {agree}; totals {out['totals']}")
+    print("ALL EQUAL" if ok else "MISMATCH")
+    Path("reports").mkdir(exist_ok=True)
+    Path("reports/cpp_check_market.json").write_text(json.dumps(out, indent=2) + "\n")
+    return 0 if ok else 1
+
+
 def main(path: str, symbols: tuple[str, ...]) -> int:
+    if not symbols:
+        return market(path)
     times: dict[str, float] = {}
     print(f"{Path(path).name}, symbols {', '.join(symbols)}")
     n = timed("read only (C++: decompress and frame)", lambda: _cpp.count_messages(path), times)
@@ -79,7 +117,7 @@ def main(path: str, symbols: tuple[str, ...]) -> int:
     timed("Python book", lambda: scan(path, symbols), times)
     py = timed("Python book with tape", lambda: scan(path, symbols, tape=True), times)
     timed("convert C++ result to Python objects",
-          lambda: {s: from_cpp(b) for s, b in runs["reference"]["books"].items()},
+          lambda: {s: from_cpp(b) for s, b in runs["fast"]["books"].items()},
           times)  # fmt: skip
 
     checks = {name: {s: compare(py.books[s], r["books"][s]) for s in symbols}
@@ -102,6 +140,6 @@ def main(path: str, symbols: tuple[str, ...]) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        sys.exit("usage: cpp_check.py FILE SYMBOL [SYMBOL ...]")
+    if len(sys.argv) < 2:
+        sys.exit("usage: cpp_check.py FILE [SYMBOL ...]")
     sys.exit(main(sys.argv[1], tuple(sys.argv[2:])))
