@@ -12,6 +12,7 @@ Design docs describe how each component works. Decision records (in
 | Recording: raw storage, the event log, verification while recording, data quality | [recording.md](recording.md) | H1 |
 | Order-flow simulation and execution: ITCH order events, passive orders and queue models, markouts, the queue-reactive simulator, executing a large order | [execution.md](execution.md) | H4 |
 | Short-horizon prediction: features on a clock grid, walk-forward models, scores, the taker trading test | [prediction.md](prediction.md) | H3 |
+| The C++ ITCH book: shared rules over two storages, the whole-market scan, how it is held to the Python book, benchmarks | [cpp_book.md](cpp_book.md) | H5 |
 | Microstructure statistics: the tape, trade signs, spreads, order-flow imbalance, microprice, price impact, realised volatility, intraday patterns; sessions and the Kraken tape | [microstructure.md](microstructure.md) | H2 |
 
 ## Key decisions and trade-offs
@@ -38,3 +39,4 @@ Design docs describe how each component works. Decision records (in
 | [0018](../decisions/ADR-0018-passive-orders-and-queues.md) | H4.1 passive orders: the exact FIFO queue from ITCH order events, conservative and probabilistic queue models as a bracket, a market maker with an inventory limit and the H3 signal, markouts | Our own impact not modelled (orders of negligible size); a single fill model on L2 data rejected |
 | [0019](../decisions/ADR-0019-queue-reactive-simulator.md) | H4.2: queue-reactive Model I estimated from one-tick stretches, checked against mid moves, reversals, sign memory, queue sizes and replayed fill probabilities | Hawkes models rejected for now (fragile on this little data); the model's lack of order-flow memory stated as its known gap |
 | [0020](../decisions/ADR-0020-executing-a-large-order.md) | H4.3: parent orders at once, on Almgren-Chriss schedules and passively, in the replay (no own impact) and the simulator (own impact), compared with TWAP in pairs | Unpaired means rejected (the market's noise hides differences of a bp); larger sizes left out (need deeper levels) |
+| [0021](../decisions/ADR-0021-cpp-itch-book.md) | H5: the ITCH book in C++ behind `scan(backend=...)`, one set of rules over a reference storage (std containers) and a fast one (open addressing, sorted level vectors), held to Python by random streams after every message and by the full day | Porting the Kraken L2 book rejected (speed irrelevant); faster gzip rejected as the target once the whole market showed the book's own cost; binary level search rejected (slower on this data) |

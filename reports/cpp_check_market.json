@@ -1,0 +1,31 @@
+{
+  "file": "07302019.NASDAQ_ITCH50.gz",
+  "messages": 282229684,
+  "books": 8849,
+  "machine": "arm64 Darwin 25.5.0",
+  "python": "3.12.16",
+  "seconds": {
+    "read only (C++: decompress and frame)": 11.49764187540859,
+    "C++ reference book": 104.01117454189807,
+    "C++ fast book": 40.223383041098714,
+    "Python book": 724.6706618331373
+  },
+  "million_messages_a_second": {
+    "read only (C++: decompress and frame)": 24.54674506810297,
+    "C++ reference book": 2.7134554074890427,
+    "C++ fast book": 7.016557600628184,
+    "Python book": 0.38945923833326956
+  },
+  "books_agreeing_with_python": {
+    "reference": 8849,
+    "fast": 8849
+  },
+  "totals": {
+    "orders_left": 0,
+    "problems": 0,
+    "crossed_in_market_hours": 485,
+    "displayed_executed": 918470883,
+    "hidden_executed": 175732623
+  },
+  "all_equal": true
+}

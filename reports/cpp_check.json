@@ -8,24 +8,48 @@
   "machine": "arm64 Darwin 25.5.0",
   "python": "3.12.16",
   "seconds": {
-    "read only (C++: decompress and frame)": 11.418821582570672,
-    "C++ reference book": 12.00203129183501,
-    "C++ reference book with tape": 12.34319462440908,
-    "Python book": 137.87184408400208,
-    "Python book with tape": 142.32754487544298,
-    "convert C++ result to Python objects": 0.985644125379622
+    "read only (C++: decompress and frame)": 11.565978666767478,
+    "C++ reference book": 12.602054833434522,
+    "C++ reference book with tape": 12.428093750029802,
+    "C++ fast book": 12.050684791989625,
+    "C++ fast book with tape": 12.293798916041851,
+    "Python book": 142.1033922927454,
+    "Python book with tape": 143.86615916714072,
+    "convert C++ result to Python objects": 0.943074457347393
   },
   "million_messages_a_second": {
-    "read only (C++: decompress and frame)": 24.716183010581975,
-    "C++ reference book": 23.51515982065478,
-    "C++ reference book with tape": 22.865205693336584,
-    "Python book": 2.0470436576451685,
-    "Python book with tape": 1.9829589855357335,
-    "convert C++ result to Python objects": 286.34035016573443
+    "read only (C++: decompress and frame)": 24.40171230913044,
+    "C++ reference book": 22.39552896177028,
+    "C++ reference book with tape": 22.709008290134857,
+    "C++ fast book": 23.42021958682421,
+    "C++ fast book with tape": 22.957076647131913,
+    "Python book": 1.9860868867829853,
+    "Python book with tape": 1.9617517116871899,
+    "convert C++ result to Python objects": 299.26553709643866
   },
   "same_message_count": true,
   "checks": {
     "reference": {
+      "AAPL": {
+        "state_equal": true,
+        "quotes_rows": 523677,
+        "quotes_equal": true,
+        "trades_rows": 76454,
+        "trades_equal": true,
+        "orders_rows": 1356904,
+        "orders_equal": true
+      },
+      "MSFT": {
+        "state_equal": true,
+        "quotes_rows": 554840,
+        "quotes_equal": true,
+        "trades_rows": 31856,
+        "trades_equal": true,
+        "orders_rows": 1261524,
+        "orders_equal": true
+      }
+    },
+    "fast": {
       "AAPL": {
         "state_equal": true,
         "quotes_rows": 523677,
