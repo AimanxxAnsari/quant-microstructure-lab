@@ -27,6 +27,20 @@ package as `quant_micro._cpp` and held to the Python book message by message. AD
   book for every symbol in the Stock Directory (named without padding, in directory order; a
   book listed after the open starts in market hours), as `itch.scan(path, ())` now does too.
   `count_messages(path)` only decompresses and frames, the floor under any scan.
+- `cpp/include/qml/workers.hpp` and the parallel half of `scan.cpp` (H5.4, ADR-0022). The
+  scan takes `workers`: with 0 it runs on the calling thread; with n it uses n + 2 threads.
+  - A decompression thread hands over 16 MB pieces cut on message boundaries, four in flight.
+  - A routing thread keeps the Stock Directory and market hours. It runs every check that can
+    raise (`BasicBook::validate`), so errors come in file order. It then copies each message,
+    tagged with its book, into that book's worker batch.
+  - n workers each own the books dealt to them in turn as they are listed, and apply their
+    batches in order. Q and M go to every worker in order, and a worker sets a book's
+    market-hours flag before each message. This is exact because every book's flag always
+    equals the market's state.
+  - Eight 256 KB batches per worker circulate. A slow worker makes the router wait, so memory
+    stays bounded.
+  - Decompression errors reach the router only after every earlier piece has been routed.
+  - Every thread is joined, also when the router raises.
 - `cpp/bindings/module.cpp`: pybind11. `ReferenceBook`, `FastBook`, `scan_reference` and
   `scan_fast` for Python; `DataInputError` becomes `quant_micro.errors.DataInputError`; tapes
   come back as int64 numpy arrays.
@@ -49,13 +63,22 @@ package as `quant_micro._cpp` and held to the Python book message by message. AD
   random operations on 20,001 references (so the order table grows and probe chains get long;
   a planted bug in the backward shift fails it at step 11,529). Run in CI under gcc and clang
   with `-Werror`, and under AddressSanitizer and UndefinedBehaviorSanitizer.
+- `cpp/tests/test_parallel.cpp`: a seeded file with 41 symbols, market hours opening and
+  closing mid-file and a symbol listed after the open. It is scanned at 0, 1, 2, 3, 7 and 64
+  workers, and every book and tape must equal the one-thread scan. A bad side deep in the file
+  must give the one-thread error at any worker count, and a truncated file must fail without
+  hanging. CI also runs all C++ tests under ThreadSanitizer, and a race planted on purpose
+  was reported at once.
 - `scripts/cpp_check.py`: the full 30 Jul 2019 day through all three books, for AAPL and
   MSFT (every tape row compared; `reports/cpp_check.json`) and for the whole market (every
-  book's end-of-day state compared; `reports/cpp_check_market.json`), every stage timed.
+  book's end-of-day state compared, also for the fast book on 1 to 10 workers;
+  `reports/cpp_check_market.json`), every stage timed.
 
 ## Benchmarks
-- `benchmarks/scan_day.cpp` (`qml_scan_day FILE reference|fast|read`): a whole-market scan in
-  C++ alone, for profiling with `sample` or `perf` (build it with `RelWithDebInfo`).
+- `benchmarks/scan_day.cpp` (`qml_scan_day FILE reference|fast|read [WORKERS]`): a
+  whole-market scan in C++ alone, for profiling with `sample` or `perf` (build it with
+  `RelWithDebInfo`). With workers, it also prints the router's time, its time waiting on
+  workers, and the busiest worker's share.
 - `benchmarks/cpp_bench.cpp` (Google Benchmark, `make cpp-bench`): the book alone on one
   million in-memory messages, a seeded stream with the day's message mix, kept at 100, 1,000
   and 10,000 live orders. The raw output names the host, so `cpp_study` keeps only the
@@ -72,4 +95,6 @@ lengths only in `scan`), and an empty message.
 `uv sync` builds the extension with scikit-build-core (Release, `-Werror`); cmake comes from
 the dev dependencies; zlib headers come with the system (Xcode command line tools on macOS,
 `zlib1g-dev` on Ubuntu). The C++ tests on their own, under AddressSanitizer and
-UndefinedBehaviorSanitizer: `make cpp-test`.
+UndefinedBehaviorSanitizer: `make cpp-test`. The large buffers are `make_unique` arrays,
+not vectors: in a debug build a vector of this size is built and freed byte by byte, which
+made the sanitizer tests about eight times slower.
