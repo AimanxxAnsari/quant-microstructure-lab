@@ -8,24 +8,26 @@
   "machine": "arm64 Darwin 25.5.0",
   "python": "3.12.16",
   "seconds": {
-    "read only (C++: decompress and frame)": 11.565978666767478,
-    "C++ reference book": 12.602054833434522,
-    "C++ reference book with tape": 12.428093750029802,
-    "C++ fast book": 12.050684791989625,
-    "C++ fast book with tape": 12.293798916041851,
-    "Python book": 142.1033922927454,
-    "Python book with tape": 143.86615916714072,
-    "convert C++ result to Python objects": 0.943074457347393
+    "read only (C++: decompress and frame)": 12.247910499572754,
+    "C++ reference book": 12.75029266718775,
+    "C++ reference book with tape": 12.995898082852364,
+    "C++ fast book": 13.157458875328302,
+    "C++ fast book with tape": 13.35956362541765,
+    "C++ fast, 4 workers, with tape": 11.55250141583383,
+    "Python book": 140.7869941247627,
+    "Python book with tape": 142.22004258353263,
+    "convert C++ result to Python objects": 0.9816284999251366
   },
   "million_messages_a_second": {
-    "read only (C++: decompress and frame)": 24.40171230913044,
-    "C++ reference book": 22.39552896177028,
-    "C++ reference book with tape": 22.709008290134857,
-    "C++ fast book": 23.42021958682421,
-    "C++ fast book with tape": 22.957076647131913,
-    "Python book": 1.9860868867829853,
-    "Python book with tape": 1.9617517116871899,
-    "convert C++ result to Python objects": 299.26553709643866
+    "read only (C++: decompress and frame)": 23.043088370856815,
+    "C++ reference book": 22.135153393482817,
+    "C++ reference book with tape": 21.71682804841262,
+    "C++ fast book": 21.45016653095622,
+    "C++ fast book with tape": 21.12566637004784,
+    "C++ fast, 4 workers, with tape": 24.43017956381089,
+    "Python book": 2.0046573602522795,
+    "Python book with tape": 1.9844578786019769,
+    "convert C++ result to Python objects": 287.51170531573206
   },
   "same_message_count": true,
   "checks": {
@@ -50,6 +52,26 @@
       }
     },
     "fast": {
+      "AAPL": {
+        "state_equal": true,
+        "quotes_rows": 523677,
+        "quotes_equal": true,
+        "trades_rows": 76454,
+        "trades_equal": true,
+        "orders_rows": 1356904,
+        "orders_equal": true
+      },
+      "MSFT": {
+        "state_equal": true,
+        "quotes_rows": 554840,
+        "quotes_equal": true,
+        "trades_rows": 31856,
+        "trades_equal": true,
+        "orders_rows": 1261524,
+        "orders_equal": true
+      }
+    },
+    "fast, 4 workers": {
       "AAPL": {
         "state_equal": true,
         "quotes_rows": 523677,

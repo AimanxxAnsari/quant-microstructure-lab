@@ -58,10 +58,26 @@ def load(repo: Path) -> dict[str, Any]:
     return {"two": two, "market": market, "bench": bench}
 
 
+def _worker_seconds(r: dict[str, Any]) -> dict[int, float]:
+    """Whole-market scan time of the fast book by number of book threads (H5.4)."""
+    return {int(w): float(r["seconds"][f"C++ fast, {w} workers"]) for w in r.get("workers", {})}
+
+
+def _best(r: dict[str, Any]) -> tuple[int, float]:
+    ws = _worker_seconds(r)
+    w = min(ws, key=lambda k: ws[k])
+    return w, ws[w]
+
+
 def _stages(r: dict[str, Any]) -> dict[str, float]:
     s = r["seconds"]
-    return {"Python book": s["Python book"], "C++ reference book": s["C++ reference book"],
-            "C++ fast book": s["C++ fast book"], "reading the file only": s[READ]}  # fmt: skip
+    out = {"Python book": s["Python book"], "C++ reference book": s["C++ reference book"],
+           "C++ fast book": s["C++ fast book"]}  # fmt: skip
+    if r.get("workers"):
+        w, sec = _best(r)
+        out[f"C++ fast book, {w} workers"] = sec
+    out["reading the file only"] = s[READ]
+    return out
 
 
 def _book_seconds(r: dict[str, Any], key: str) -> float:
@@ -70,12 +86,14 @@ def _book_seconds(r: dict[str, Any], key: str) -> float:
 
 
 def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
-    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.0))
-    colors = [t.series[1], t.series[3], t.series[0], t.muted]
+    fig, grid = plt.subplots(2, 2, figsize=(12.5, 8.2))
+    axes = grid.ravel()
     for ax, key, head in ((axes[0], "market", "Whole market"), (axes[1], "two", "AAPL and MSFT")):
         st = _stages(res[key])
         names, secs = list(st)[::-1], list(st.values())[::-1]
-        ax.barh(names, secs, color=colors[::-1], height=0.6)
+        palette = {"Python book": t.series[1], "C++ reference book": t.series[3],
+                   "C++ fast book": t.series[0], "reading the file only": t.muted}  # fmt: skip
+        ax.barh(names, secs, color=[palette.get(n, t.series[2]) for n in names], height=0.6)
         for y, v in enumerate(secs):
             ax.text(v, y, f" {v:,.1f} s", va="center", ha="left", fontsize=8, color=t.ink2)
         ax.set_xlim(0, max(secs) * 1.25)
@@ -83,7 +101,8 @@ def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
         books = res[key].get("books", 2)
         plotting.title(ax, head, f"{books:,} books, {res[key]['messages'] / 1e6:,.0f}M messages",
                        t)  # fmt: skip
-    ax = axes[2]
+    _workers_panel(axes[2], res["market"], t)
+    ax = axes[3]
     tp = res["bench"]["million_messages_a_second"]
     depths = sorted(tp["std"], key=int)
     x = np.arange(len(depths))
@@ -98,6 +117,22 @@ def _figure(res: dict[str, Any], t: plotting.Theme) -> plt.Figure:
     plotting.title(ax, "The book alone", "in-memory synthetic stream", t)
     fig.tight_layout()
     return fig
+
+
+def _workers_panel(ax: plt.Axes, mk: dict[str, Any], t: plotting.Theme) -> None:
+    ws = _worker_seconds(mk)
+    x = sorted(ws)
+    ax.plot(x, [ws[w] for w in x], "-o", color=t.series[2], lw=1.6, ms=5,
+            label="fast book on worker threads")  # fmt: skip
+    one, read = mk["seconds"]["C++ fast book"], mk["seconds"][READ]
+    ax.axhline(one, color=t.series[0], lw=1.2, ls="--", label=f"one thread ({one:.1f} s)")
+    ax.axhline(read, color=t.muted, lw=1.2, ls=":", label=f"reading the file only ({read:.1f} s)")
+    ax.set_xticks(x)
+    ax.set_xlabel("worker threads running books (plus one reading, one decompressing)")
+    ax.set_ylabel("seconds for the whole ITCH day")
+    ax.set_ylim(0, one * 1.3)
+    ax.legend(loc="upper right", frameon=False, fontsize=8, labelcolor=t.ink2)
+    plotting.title(ax, "Books in parallel (H5.4)", "whole market, fast storage", t)
 
 
 def _table(res: dict[str, Any]) -> str:
@@ -119,18 +154,19 @@ def _summary(res: dict[str, Any]) -> list[str]:
             for k in ("quotes", "trades", "orders")}  # fmt: skip
     agree = mk["books_agreeing_with_python"]
     out.append(
-        f"- {'Identical' if eq else 'NOT identical'}: on the AAPL and MSFT day both C++ books "
-        f"record the same {rows['quotes']:,} quotes, {rows['trades']:,} trades and "
+        f"- {'Identical' if eq else 'NOT identical'}: on the AAPL and MSFT day every C++ run "
+        f"records the same {rows['quotes']:,} quotes, {rows['trades']:,} trades and "
         f"{rows['orders']:,} order events as the Python book, row for row; across the whole "
         f"market, {min(agree.values()):,} of {mk['books']:,} books end the day in the same "
-        "state in all three books."
+        f"state as in the Python book in every one of the {len(agree)} C++ runs (both "
+        "storages on one thread, and the fast one on 1 to 10 worker threads)."
     )
     tot = mk["totals"]
     out.append(
         f"- Whole market, all books: {tot['problems']:,} problems, {tot['orders_left']:,} orders "
         f"left at the end of the day, {tot['crossed_in_market_hours']:,} adds that left a "
         "crossed book during market hours"
-        + (" (the same counts in all three books)." if eq else " (Python book).")
+        + (" (the same counts in every run)." if eq else " (Python book).")
     )
     fast_vs_py = s2["Python book"] / s2["C++ fast book"]
     ceiling = s2["Python book"] / s2[READ]
@@ -149,6 +185,7 @@ def _summary(res: dict[str, Any]) -> list[str]:
         f"{sm['Python book']:,.0f} s ({sm['Python book'] / sm['C++ fast book']:.1f} times the "
         "fast C++ scan)."
     )
+    out += _parallel_summary(mk, b_fast)
     depths = sorted(tp["std"], key=int)
     ratios = [tp["fast"][d] / tp["std"][d] for d in depths]
     out.append(
@@ -163,6 +200,44 @@ def _summary(res: dict[str, Any]) -> list[str]:
             if max(ratios) < b_ref / b_fast
             else ""
         )
+    )
+    return out
+
+
+def _parallel_summary(mk: dict[str, Any], b_fast: float) -> list[str]:
+    """H5.4 commentary from the worker sweep."""
+    ws = _worker_seconds(mk)
+    if not ws:
+        return []
+    one, read = mk["seconds"]["C++ fast book"], mk["seconds"][READ]
+    w, best = _best(mk)
+    enough = min(k for k in ws if ws[k] <= best * 1.05)
+    top = max(ws)
+    gap = best - read
+    where = (f"level with reading the file alone ({read:.1f} s)" if abs(gap) <= 0.05 * read
+             else f"{gap:.1f} s above reading the file alone ({read:.1f} s)")  # fmt: skip
+    waits = {k: mk["workers"][str(k)]["reader_wait_seconds"] for k in (enough, top)}
+    out = [
+        f"- Books in parallel (H5.4): the whole-market scan falls from {one:.1f} s on one "
+        f"thread to {best:.1f} s with {w} workers ({one / best:.1f} times; "
+        f"{mk['seconds']['Python book'] / best:.0f} times faster than the Python book), "
+        f"{where}. From "
+        f"{enough} workers on it stays within 5% of that: more workers cut the routing "
+        f"thread's waiting for them ({waits[enough]:.1f} s at {enough}, {waits[top]:.2f} s at "
+        f"{top}) but the scan ends no sooner, because decompression on one thread sets the "
+        "pace."
+    ]
+    if 1 in ws and ws[1] > b_fast:
+        out.append(
+            f"- One worker is not free: the scan then takes {ws[1]:.1f} s, so that worker "
+            f"spends longer on the books than the {b_fast:.1f} s they take inline; handing every "
+            "message to another thread (copied into a batch, read back on another core) is "
+            "the likely cost, not measured separately."
+        )
+    out.append(
+        f"- Load: books are dealt to workers in turn as the Stock Directory lists them; at "
+        f"{top} workers the busiest carries {mk['workers'][str(top)]['busiest_worker_vs_even']:.2f}"
+        " times an even share of the messages."
     )
     return out
 

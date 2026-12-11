@@ -134,11 +134,14 @@ void bind_book(py::module_& m, const char* name) {
 }
 
 template <class Storage>
-py::dict scan(const std::string& path, const std::vector<std::string>& symbols, bool tape) {
+py::dict scan(const std::string& path, const std::vector<std::string>& symbols, bool tape,
+              int workers) {
+  if (workers < 0)
+    throw qml::DataInputError("workers must be 0 or more, got " + std::to_string(workers));
   qml::ScanResult<Storage> res;
   {
     py::gil_scoped_release release;
-    res = qml::scan<Storage>(path, symbols, tape);
+    res = qml::scan<Storage>(path, symbols, tape, workers);
   }
   py::dict books;
   for (auto& b : res.books) {
@@ -155,6 +158,9 @@ py::dict scan(const std::string& path, const std::vector<std::string>& symbols, 
   out["by_type"] =
       nonzero(res.by_type, [](std::size_t i) { return std::string(1, static_cast<char>(i)); });
   out["system_events"] = events;
+  out["worker_messages"] = res.worker_messages;
+  out["reader_seconds"] = res.reader_seconds;
+  out["reader_wait_seconds"] = res.reader_wait_seconds;
   return out;
 }
 
@@ -166,9 +172,9 @@ PYBIND11_MODULE(_cpp, m) {
   bind_book<qml::StdStorage>(m, "ReferenceBook");
   bind_book<qml::FastStorage>(m, "FastBook");
   m.def("scan_reference", &scan<qml::StdStorage>, py::arg("path"), py::arg("symbols"),
-        py::arg("tape") = false);
+        py::arg("tape") = false, py::arg("workers") = 0);
   m.def("scan_fast", &scan<qml::FastStorage>, py::arg("path"), py::arg("symbols"),
-        py::arg("tape") = false);
+        py::arg("tape") = false, py::arg("workers") = 0);
   m.def(
       "count_messages",
       [](const std::string& path) {

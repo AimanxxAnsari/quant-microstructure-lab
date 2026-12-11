@@ -139,8 +139,8 @@ def _as_file(tmp: Path, stream: list[bytes | str]) -> Path:
 def test_whole_file_scans_agree(tmp_path: Path, stream: list[bytes | str]) -> None:
     path = _as_file(tmp_path, stream)
     py = scan(path, ("AAPL", "MSFT"), tape=True, backend="python")
-    for backend in CPP_BACKENDS:
-        cpp = scan(path, ("AAPL", "MSFT"), tape=True, backend=backend)
+    for backend, workers in [(b, w) for b in CPP_BACKENDS for w in (0, 2)]:
+        cpp = scan(path, ("AAPL", "MSFT"), tape=True, backend=backend, workers=workers)
         assert (cpp.messages, cpp.by_type, cpp.system_events) == (
             py.messages, py.by_type, py.system_events)  # fmt: skip
         for s in ("AAPL", "MSFT"):
@@ -158,10 +158,12 @@ def test_whole_market_scans_agree(tmp_path: Path, stream: list[bytes | str]) -> 
     path = _as_file(tmp_path, stream)
     py = scan(path, (), backend="python")
     for backend in CPP_BACKENDS:
-        cpp = scan(path, (), backend=backend)
-        assert list(cpp.books) == list(py.books) == ["AAPL", "MSFT"]
-        for s in py.books:
-            assert state(cpp.books[s]) == state(py.books[s])
+        for workers in (0, 1, 3):
+            cpp = scan(path, (), backend=backend, workers=workers)
+            assert list(cpp.books) == list(py.books) == ["AAPL", "MSFT"]
+            for s in py.books:
+                assert state(cpp.books[s]) == state(py.books[s])
+                assert cpp.books[s].in_market_hours == py.books[s].in_market_hours
 
 
 def test_whole_market_names_order_and_hours(tmp_path: Path) -> None:
@@ -209,6 +211,13 @@ def test_bad_files_fail_the_same_way(tmp_path: Path) -> None:
         scan(tmp_path / "missing.gz", ("AAPL",), backend="cpp")
     with pytest.raises(InvalidParameterError):
         scan(cut, ("AAPL",), backend="rust")  # type: ignore[arg-type]
+    with pytest.raises(InvalidParameterError):
+        scan(cut, ("AAPL",), backend="python", workers=2)
+    with pytest.raises(InvalidParameterError):
+        scan(cut, ("AAPL",), backend="cpp", workers=-1)
+    for workers in (1, 4):  # the parallel scan fails with the same messages, without hanging
+        with pytest.raises(DataInputError, match="ends inside a message"):
+            scan(cut, ("AAPL",), backend="cpp", workers=workers)
 
 
 def test_cpp_book_rejects_what_python_cannot_parse() -> None:
