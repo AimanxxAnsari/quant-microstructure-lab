@@ -55,11 +55,18 @@ trades (P).
   any size), and a **continuation** if it is the same.
 - Dayri and Rosenbaum (2015): $\hat\eta = N_c / (2 N_a)$. Values well below one half mark a
   large-tick stock.
-- **Two versions are kept** (decided 2026-12-11): one from every print, and one from
-  displayed executions only. On a first look at 30 Jul 2019, eta from every print came out
-  around 0.8 even for stocks at one tick most of the day. Hidden orders on Nasdaq can print at
-  the midpoint, half a tick from both sides, which breaks the count of alternations between
-  bid and ask prints. Both are reported, so the effect is measured rather than assumed.
+- **Three versions are kept** (decided 2026-12-11):
+  - every print;
+  - displayed executions only;
+  - one move per market order, at its last print, so a sweep through several levels counts
+    as one move.
+- **Why three.** On a first look at 30 Jul 2019, eta from every print came out around 0.8,
+  even for stocks at one tick most of the day. Two explanations were tested rather than
+  assumed:
+  - hidden orders printing at the midpoint, half a tick from both sides, which breaks the
+    count of alternations between bid and ask prints;
+  - sweeps, which print a run of same-direction moves.
+- **Result.** Neither explains much: see the README's H6 section.
 
 ## Volume
 Market orders in market hours: their count, shares, and dollar value (price times shares).
