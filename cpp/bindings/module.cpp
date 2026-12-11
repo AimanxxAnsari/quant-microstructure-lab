@@ -62,11 +62,61 @@ py::dict nonzero(std::span<const std::int64_t> counts, auto&& name) {
   return out;
 }
 
+// The collector's fields, in the shape of quant_micro.book_stats.BookStats.state().
+py::dict stats_state(const qml::BookStats& s) {
+  py::dict d;
+  d["top"] = py::make_tuple(s.top[0], s.top[1], s.top[2], s.top[3]);
+  d["top_ts"] = s.top_ts;
+  d["top_in_hours"] = s.top_in_hours;
+  d["time_two_sided"] = s.time_two_sided;
+  d["time_one_tick"] = s.time_one_tick;
+  d["spread_time"] = s.spread_time;
+  d["mid_time"] = s.mid_time;
+  d["rel_spread_time"] = s.rel_spread_time;
+  d["run"] = s.run
+                 ? py::object(py::make_tuple(s.run->ts, s.run->sign, s.run->shares, s.run->dollars,
+                                             s.run->two_sided, s.run->mid2, s.run->spread))
+                 : py::object(py::none());
+  d["orders"] = s.orders;
+  d["order_shares"] = s.order_shares;
+  d["order_dollars"] = s.order_dollars;
+  d["counted"] = s.counted;
+  d["spread_at_orders"] = s.spread_at_orders;
+  d["pairs"] = s.pairs;
+  d["sum_d"] = s.sum_d;
+  d["sum_d2"] = s.sum_d2;
+  d["prev"] = s.prev ? py::object(py::make_tuple(s.prev->mid2, s.prev->sign, s.prev->shares))
+                     : py::object(py::none());
+  d["impact_sum"] = s.impact_sum;
+  d["impact_n"] = s.impact_n;
+  d["impact_by_size_n"] =
+      py::cast(std::vector<std::int64_t>(s.impact_by_size_n.begin(), s.impact_by_size_n.end()));
+  d["impact_by_size_sum"] =
+      py::cast(std::vector<std::int64_t>(s.impact_by_size_sum.begin(), s.impact_by_size_sum.end()));
+  d["last_price"] = s.last_price;
+  d["last_jump"] = s.last_jump;
+  d["alternations"] = s.alternations;
+  d["continuations"] = s.continuations;
+  d["jumps"] = s.jumps;
+  d["hidden_shares"] = s.hidden_shares;
+  auto ints = [](const auto& a) { return py::cast(std::vector<std::int64_t>(a.begin(), a.end())); };
+  auto reals = [](const auto& a) { return py::cast(std::vector<double>(a.begin(), a.end())); };
+  d["b_time_two_sided"] = ints(s.b_time_two_sided);
+  d["b_spread_time"] = reals(s.b_spread_time);
+  d["b_rel_spread_time"] = reals(s.b_rel_spread_time);
+  d["b_orders"] = ints(s.b_orders);
+  d["b_shares"] = ints(s.b_shares);
+  d["b_pairs"] = ints(s.b_pairs);
+  d["b_sum_d2"] = reals(s.b_sum_d2);
+  return d;
+}
+
 template <class Storage>
 void bind_book(py::module_& m, const char* name) {
   using Book = qml::BasicBook<Storage>;
   py::class_<Book>(m, name)
-      .def(py::init<std::string, bool>(), py::arg("symbol"), py::arg("tape") = false)
+      .def(py::init<std::string, bool, bool>(), py::arg("symbol"), py::arg("tape") = false,
+           py::arg("stats") = false)
       .def_readwrite("in_market_hours", &Book::in_market_hours)
       .def(
           "on_message",
@@ -130,22 +180,28 @@ void bind_book(py::module_& m, const char* name) {
       .def_property_readonly("tape_seq", [](const Book& b) { return b.tape() ? b.tape()->seq : 0; })
       .def("tape_quotes", [](const Book& b) { return rows(b.tape().value().quotes); })
       .def("tape_trades", [](const Book& b) { return rows(b.tape().value().trades); })
-      .def("tape_orders", [](const Book& b) { return rows(b.tape().value().orders); });
+      .def("tape_orders", [](const Book& b) { return rows(b.tape().value().orders); })
+      .def_property_readonly("has_stats", [](const Book& b) { return b.stats().has_value(); })
+      .def("finish_stats", &Book::finish_stats)
+      .def("stats_state", [](const Book& b) { return stats_state(b.stats().value()); });
 }
 
 template <class Storage>
 py::dict scan(const std::string& path, const std::vector<std::string>& symbols, bool tape,
-              int workers) {
+              int workers, bool stats) {
   if (workers < 0)
     throw qml::DataInputError("workers must be 0 or more, got " + std::to_string(workers));
   qml::ScanResult<Storage> res;
   {
     py::gil_scoped_release release;
-    res = qml::scan<Storage>(path, symbols, tape, workers);
+    res = qml::scan<Storage>(path, symbols, tape, workers, stats);
   }
-  py::dict books;
-  for (auto& b : res.books) {
+  py::dict books, directory;
+  for (std::size_t i = 0; i < res.books.size(); ++i) {
+    auto& b = res.books[i];
     const std::string symbol = b->symbol();
+    directory[py::str(symbol)] =
+        py::make_tuple(std::string(1, res.directory[i][0]), std::string(1, res.directory[i][1]));
     books[py::str(symbol)] = py::cast(std::move(b));
   }
   py::list events;
@@ -159,6 +215,7 @@ py::dict scan(const std::string& path, const std::vector<std::string>& symbols, 
       nonzero(res.by_type, [](std::size_t i) { return std::string(1, static_cast<char>(i)); });
   out["system_events"] = events;
   out["worker_messages"] = res.worker_messages;
+  out["directory"] = directory;
   out["reader_seconds"] = res.reader_seconds;
   out["reader_wait_seconds"] = res.reader_wait_seconds;
   return out;
@@ -172,9 +229,9 @@ PYBIND11_MODULE(_cpp, m) {
   bind_book<qml::StdStorage>(m, "ReferenceBook");
   bind_book<qml::FastStorage>(m, "FastBook");
   m.def("scan_reference", &scan<qml::StdStorage>, py::arg("path"), py::arg("symbols"),
-        py::arg("tape") = false, py::arg("workers") = 0);
+        py::arg("tape") = false, py::arg("workers") = 0, py::arg("stats") = false);
   m.def("scan_fast", &scan<qml::FastStorage>, py::arg("path"), py::arg("symbols"),
-        py::arg("tape") = false, py::arg("workers") = 0);
+        py::arg("tape") = false, py::arg("workers") = 0, py::arg("stats") = false);
   m.def(
       "count_messages",
       [](const std::string& path) {

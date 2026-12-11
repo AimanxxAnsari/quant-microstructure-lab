@@ -29,6 +29,9 @@ option(QML_SANITIZE_THREAD "Build with ThreadSanitizer (not with QML_SANITIZE)" 
 add_library(qml_warnings INTERFACE)
 target_compile_options(qml_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion
                                               $<$<BOOL:${QML_WERROR}>:-Werror>)
+# The H6 statistics must match the Python reference bit for bit, so a*b+c is never fused into
+# one multiply-add, which rounds differently (docs/design/cross_section.md).
+target_compile_options(qml_warnings INTERFACE -ffp-contract=off)
 if(QML_SANITIZE)
   target_compile_options(qml_warnings INTERFACE -fsanitize=address,undefined
                                                 -fno-omit-frame-pointer -fno-sanitize-recover=all)
