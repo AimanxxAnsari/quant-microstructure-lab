@@ -66,6 +66,7 @@ struct BookStats {
     double dollars;
     bool two_sided;
     std::int64_t mid2, spread;
+    std::int64_t last_print;  // price of its last print
   };
   // The last order that arrived at a two-sided book: mid x 2, sign, shares.
   struct Prev {
@@ -85,8 +86,9 @@ struct BookStats {
   std::optional<Prev> prev;
   std::int64_t impact_sum = 0, impact_n = 0;
   std::array<std::int64_t, stats::kSizes> impact_by_size_n{}, impact_by_size_sum{};
-  LastPrice all;  // every print
-  LastPrice lit;  // displayed executions only (hidden prints can sit mid-spread)
+  LastPrice all;        // every print
+  LastPrice lit;        // displayed executions only (hidden prints can sit mid-spread)
+  LastPrice per_order;  // one move per market order, at its last print
   std::int64_t hidden_shares = 0;
   std::array<std::int64_t, stats::kBuckets> b_time_two_sided{}, b_orders{}, b_shares{}, b_pairs{};
   std::array<double, stats::kBuckets> b_spread_time{}, b_rel_spread_time{}, b_sum_d2{};
@@ -111,12 +113,13 @@ struct BookStats {
     if (run && run->ts == ts && run->sign == sign) {
       run->shares += shares;
       run->dollars = run->dollars + dollars;
+      run->last_print = price;
       return;
     }
     close_run();
     const std::int64_t bid = top[0], ask = top[2];
     const bool two = bid > 0 && ask > bid;
-    run = Run{ts, sign, shares, dollars, two, two ? ask + bid : 0, two ? ask - bid : 0};
+    run = Run{ts, sign, shares, dollars, two, two ? ask + bid : 0, two ? ask - bid : 0, price};
   }
 
   // Any trade print, displayed or hidden: the last traded price.
@@ -153,6 +156,7 @@ struct BookStats {
     if (!run) return;
     const Run r = *run;
     run.reset();
+    per_order.on(r.last_print);
     const std::size_t b = stats::intraday_bucket(r.ts);
     ++orders;
     order_shares += r.shares;

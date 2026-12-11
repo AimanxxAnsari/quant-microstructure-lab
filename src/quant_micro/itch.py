@@ -362,7 +362,7 @@ def from_cpp(cpp: _cpp.CppBook) -> OrderBook:
     book.hidden_shares = cpp.hidden_shares
     book.crosses = cpp.crosses
     if cpp.has_stats:
-        book.stats = BookStats(**cpp.stats_state())
+        book.stats = BookStats.from_state(cpp.stats_state())
     if cpp.has_tape:
         t = Tape(seq=cpp.tape_seq)
         t.quotes = [tuple(r) for r in cpp.tape_quotes().tolist()]

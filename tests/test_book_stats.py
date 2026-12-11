@@ -81,10 +81,10 @@ def test_alternations_and_continuations_of_the_last_traded_price() -> None:
     for price in (10_000, 10_000, 10_100, 10_000, 10_100, 10_200, 10_500, 10_600):
         s.on_print(price, 1, True, hidden=False)
     # jumps +1, -1, +1, +1 tick, +3 ticks, +1 tick: alt, alt, cont, (3 ticks: not one), cont
-    assert (s.jumps, s.alternations, s.continuations) == (6, 2, 2)
+    assert (s.prints.jumps, s.prints.alternations, s.prints.continuations) == (6, 2, 2)
     s.on_print(10_700, 5, False, hidden=True)  # outside market hours: ignored
-    assert s.jumps == 6 and s.hidden_shares == 0
-    assert (s.lit_jumps, s.lit_alternations, s.lit_continuations) == (6, 2, 2)
+    assert s.prints.jumps == 6 and s.hidden_shares == 0
+    assert (s.lit.jumps, s.lit.alternations, s.lit.continuations) == (6, 2, 2)
 
 
 def test_a_midpoint_print_breaks_the_alternation_count_for_all_prints_only() -> None:
@@ -94,9 +94,9 @@ def test_a_midpoint_print_breaks_the_alternation_count_for_all_prints_only() -> 
                           (10_100, False)):  # fmt: skip
         s.on_print(price, 1, True, hidden=hidden)
     # all prints: +0.5, +0.5 (not one tick), -1 (alternation), +1 (alternation)
-    assert (s.alternations, s.continuations) == (2, 0)
+    assert (s.prints.alternations, s.prints.continuations) == (2, 0)
     # displayed only: +1, -1 (alternation), +1 (alternation)
-    assert (s.lit_alternations, s.lit_continuations, s.lit_jumps) == (2, 0, 3)
+    assert (s.lit.alternations, s.lit.continuations, s.lit.jumps) == (2, 0, 3)
     assert s.hidden_shares == 1
 
 
@@ -113,7 +113,7 @@ def test_through_the_book() -> None:
     # orders: a buy lifting the ask at 1.01, a sell hitting the bid printed at 0.99
     assert (st.orders, st.order_shares, st.counted, st.pairs) == (2, 50, 2, 1)
     assert st.sum_d == 0 and st.impact_sum == 0  # the mid did not move between them
-    assert st.jumps == 1 and st.time_two_sided == 3  # one ns at each of three states
+    assert st.prints.jumps == 1 and st.time_two_sided == 3  # one ns at each of three states
     assert st.time_one_tick == 3 and st.top == (10_000, 80, 0, 0)
     assert TICK == 100
 
@@ -239,7 +239,7 @@ def test_the_random_streams_exercise_every_statistic() -> None:
     hits: dict[str, int] = {}
     fields = ("time_two_sided", "time_one_tick", "pairs", "impact_n", "alternations",
               "continuations", "lit_alternations", "lit_continuations",
-              "hidden_shares")  # fmt: skip
+              "order_alternations", "order_continuations", "hidden_shares")  # fmt: skip
 
     @settings(max_examples=300, derandomize=True, deadline=None, database=None)
     @given(stream=STREAMS)
@@ -247,9 +247,32 @@ def test_the_random_streams_exercise_every_statistic() -> None:
         s = _python_stats(stream)
         hits["streams"] = hits.get("streams", 0) + 1
         for f in fields:
-            hits[f] = hits.get(f, 0) + bool(getattr(s, f))
+            hits[f] = hits.get(f, 0) + bool(s.state()[f])
         hits["later buckets"] = hits.get("later buckets", 0) + any(s.b_time_two_sided[1:])
 
     count()
     weak = {k: v for k, v in hits.items() if v < 0.15 * hits["streams"]}
     assert not weak, f"statistics the streams rarely reach: {weak} of {hits['streams']}"
+
+
+def test_state_round_trip() -> None:
+    s = BookStats()
+    s.on_top(T0, (10_000, 1, 10_100, 1), True)
+    s.on_execution(T0 + 1, 10_100, 5, +1, True)
+    s.on_print(10_050, 3, True, hidden=True)
+    assert BookStats.from_state(s.state()) == s
+
+
+def test_a_sweep_is_one_move_per_order_but_continuations_per_print() -> None:
+    s = BookStats()
+    s.on_top(T0, (10_000, 1, 10_100, 1), True)
+    s.on_execution(T0 + 1, 10_000, 1, -1, True)  # a sell at the bid
+    for price in (10_100, 10_200, 10_300):  # one buy sweeping three levels
+        s.on_execution(T0 + 2, price, 1, +1, True)
+    s.on_execution(T0 + 3, 10_200, 1, -1, True)  # a sell a tick below the sweep's end
+    s.finish()
+    # prints: +1 (no earlier jump), +1 cont, +1 cont, -1 alt
+    assert (s.prints.alternations, s.prints.continuations) == (1, 2)
+    # per order (last prints 1.00, 1.03, 1.02): +3 ticks, then -1 tick against it: alternation
+    assert (s.per_order.jumps, s.per_order.alternations, s.per_order.continuations) == (2, 1, 0)
+    assert s.orders == 3

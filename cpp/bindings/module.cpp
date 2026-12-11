@@ -73,10 +73,10 @@ py::dict stats_state(const qml::BookStats& s) {
   d["spread_time"] = s.spread_time;
   d["mid_time"] = s.mid_time;
   d["rel_spread_time"] = s.rel_spread_time;
-  d["run"] = s.run
-                 ? py::object(py::make_tuple(s.run->ts, s.run->sign, s.run->shares, s.run->dollars,
-                                             s.run->two_sided, s.run->mid2, s.run->spread))
-                 : py::object(py::none());
+  d["run"] = s.run ? py::object(py::make_tuple(s.run->ts, s.run->sign, s.run->shares,
+                                               s.run->dollars, s.run->two_sided, s.run->mid2,
+                                               s.run->spread, s.run->last_print))
+                   : py::object(py::none());
   d["orders"] = s.orders;
   d["order_shares"] = s.order_shares;
   d["order_dollars"] = s.order_dollars;
@@ -103,6 +103,11 @@ py::dict stats_state(const qml::BookStats& s) {
   d["lit_alternations"] = s.lit.alternations;
   d["lit_continuations"] = s.lit.continuations;
   d["lit_jumps"] = s.lit.jumps;
+  d["order_last_price"] = s.per_order.last_price;
+  d["order_last_jump"] = s.per_order.last_jump;
+  d["order_alternations"] = s.per_order.alternations;
+  d["order_continuations"] = s.per_order.continuations;
+  d["order_jumps"] = s.per_order.jumps;
   d["hidden_shares"] = s.hidden_shares;
   auto ints = [](const auto& a) { return py::cast(std::vector<std::int64_t>(a.begin(), a.end())); };
   auto reals = [](const auto& a) { return py::cast(std::vector<double>(a.begin(), a.end())); };

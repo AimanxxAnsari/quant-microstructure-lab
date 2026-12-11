@@ -40,6 +40,35 @@ def _fzeros(n: int) -> list[float]:
 
 
 @dataclass
+class LastPrice:
+    """Alternations and continuations of one-tick jumps of a last traded price (Dayri and
+    Rosenbaum 2015): a one-tick jump against the previous jump (of any size) alternates, one
+    in the same direction continues."""
+
+    last_price: int = 0  # 0: none yet
+    last_jump: int = 0  # 0: none yet
+    alternations: int = 0
+    continuations: int = 0
+    jumps: int = 0
+
+    def on(self, price: int) -> None:
+        if self.last_price > 0 and price != self.last_price:
+            jump = price - self.last_price
+            if abs(jump) == TICK and self.last_jump != 0:
+                if (jump > 0) == (self.last_jump > 0):
+                    self.continuations += 1
+                else:
+                    self.alternations += 1
+            self.last_jump = jump
+            self.jumps += 1
+        self.last_price = price
+
+
+# The three last traded prices, by their prefix in ``BookStats.state()``.
+PRICE_SERIES = {"": "prints", "lit_": "lit", "order_": "per_order"}
+
+
+@dataclass
 class BookStats:
     """Running sums for one book. ``on_execution`` and ``on_print`` are called before the
     message changes the book; ``on_top`` after every message (it acts only on a change);
@@ -55,8 +84,9 @@ class BookStats:
     spread_time: float = 0.0  # integral of spread dt (Price(4) x ns)
     mid_time: float = 0.0  # integral of mid dt
     rel_spread_time: float = 0.0  # integral of spread / mid dt (ns)
-    # the market order being built: (ts, sign, shares, dollars, two-sided?, mid x 2, spread)
-    run: tuple[int, int, int, float, bool, int, int] | None = None
+    # the market order being built: (ts, sign, shares, dollars, two-sided?, mid x 2, spread,
+    # price of its last print)
+    run: tuple[int, int, int, float, bool, int, int, int] | None = None
     # market orders
     orders: int = 0
     order_shares: int = 0
@@ -71,18 +101,12 @@ class BookStats:
     impact_n: int = 0
     impact_by_size_n: list[int] = field(default_factory=lambda: _zeros(N_SIZES))
     impact_by_size_sum: list[int] = field(default_factory=lambda: _zeros(N_SIZES))
-    # last traded price (every print in market hours)
-    last_price: int = 0  # 0: none yet
-    last_jump: int = 0  # 0: none yet
-    alternations: int = 0
-    continuations: int = 0
-    jumps: int = 0
-    # the same from displayed executions only (no hidden prints, which can sit mid-spread)
-    lit_last_price: int = 0
-    lit_last_jump: int = 0
-    lit_alternations: int = 0
-    lit_continuations: int = 0
-    lit_jumps: int = 0
+    # last traded price, three ways: every print in market hours; displayed executions only
+    # (hidden prints can sit mid-spread); one move per market order, at its last print (a
+    # sweep through several levels is one move, not a string of continuations)
+    prints: LastPrice = field(default_factory=LastPrice)
+    lit: LastPrice = field(default_factory=LastPrice)
+    per_order: LastPrice = field(default_factory=LastPrice)
     hidden_shares: int = 0
     # per 15-minute bucket
     b_time_two_sided: list[int] = field(default_factory=lambda: _zeros(N_BUCKETS))
@@ -132,19 +156,20 @@ class BookStats:
         dollars = float(price) * float(shares) * 0.0001
         if self.run is not None and self.run[0] == ts and self.run[1] == sign:
             r = self.run
-            self.run = (r[0], r[1], r[2] + shares, r[3] + dollars, r[4], r[5], r[6])
+            self.run = (r[0], r[1], r[2] + shares, r[3] + dollars, r[4], r[5], r[6], price)
             return
         self._close_run()
         bid, _, ask, _ = self.top
         two = bid > 0 and ask > bid
         self.run = (ts, sign, shares, dollars, two, ask + bid if two else 0,
-                    ask - bid if two else 0)  # fmt: skip
+                    ask - bid if two else 0, price)  # fmt: skip
 
     def _close_run(self) -> None:
         if self.run is None:
             return
-        ts, sign, shares, dollars, two, mid2, spread = self.run
+        ts, sign, shares, dollars, two, mid2, spread, last = self.run
         self.run = None
+        self.per_order.on(last)
         b = intraday_bucket(ts)
         self.orders += 1
         self.order_shares += shares
@@ -173,38 +198,32 @@ class BookStats:
         self.prev = (mid2, sign, shares)
 
     def on_print(self, price: int, shares: int, in_hours: bool, hidden: bool) -> None:
-        """Any trade print (displayed or hidden): the last traded price."""
+        """Any trade print (displayed or hidden): the last traded prices."""
         if not in_hours:
             return
         if hidden:
             self.hidden_shares += shares
-        if self.last_price > 0 and price != self.last_price:
-            jump = price - self.last_price
-            if abs(jump) == TICK and self.last_jump != 0:
-                if (jump > 0) == (self.last_jump > 0):
-                    self.continuations += 1
-                else:
-                    self.alternations += 1
-            self.last_jump = jump
-            self.jumps += 1
-        self.last_price = price
-        if hidden:
-            return
-        if self.lit_last_price > 0 and price != self.lit_last_price:
-            jump = price - self.lit_last_price
-            if abs(jump) == TICK and self.lit_last_jump != 0:
-                if (jump > 0) == (self.lit_last_jump > 0):
-                    self.lit_continuations += 1
-                else:
-                    self.lit_alternations += 1
-            self.lit_last_jump = jump
-            self.lit_jumps += 1
-        self.lit_last_price = price
+        self.prints.on(price)
+        if not hidden:
+            self.lit.on(price)
 
     def finish(self) -> None:
         """Count the market order still being built at the end of the day."""
         self._close_run()
 
     def state(self) -> dict[str, Any]:
-        """Every field, for comparing with the C++ collector."""
-        return {k: (list(v) if isinstance(v, list) else v) for k, v in self.__dict__.items()}
+        """Every field, flat, for comparing with the C++ collector: the three last traded
+        prices appear with their prefixes (``PRICE_SERIES``)."""
+        out = {k: (list(v) if isinstance(v, list) else v) for k, v in self.__dict__.items()
+               if k not in PRICE_SERIES.values()}  # fmt: skip
+        for prefix, name in PRICE_SERIES.items():
+            out |= {prefix + k: v for k, v in getattr(self, name).__dict__.items()}
+        return out
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> BookStats:
+        """The inverse of ``state()`` (used to hand a C++ collector's sums to Python)."""
+        flat: dict[str, Any] = dict(state)
+        for prefix, name in PRICE_SERIES.items():
+            flat[name] = LastPrice(**{k: flat.pop(prefix + k) for k in LastPrice().__dict__})
+        return cls(**flat)

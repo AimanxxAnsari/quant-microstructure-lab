@@ -73,6 +73,10 @@ def row(symbol: str, directory: tuple[str, str], s: Mapping[str, Any]) -> dict[s
         "lit_alternations": s["lit_alternations"],
         "lit_continuations": s["lit_continuations"],
         "lit_jumps": s["lit_jumps"],
+        # one move per market order (a sweep through several levels counts once)
+        "eta_order": _ratio(s["order_continuations"], 2 * s["order_alternations"]),
+        "order_alternations": s["order_alternations"],
+        "order_continuations": s["order_continuations"],
         "hidden_shares": s["hidden_shares"],
         "impact_by_size_n": list(s["impact_by_size_n"]),
         "impact_by_size_sum": list(s["impact_by_size_sum"]),
