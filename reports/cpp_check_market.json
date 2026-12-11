@@ -5,20 +5,78 @@
   "machine": "arm64 Darwin 25.5.0",
   "python": "3.12.16",
   "seconds": {
-    "read only (C++: decompress and frame)": 11.49764187540859,
-    "C++ reference book": 104.01117454189807,
-    "C++ fast book": 40.223383041098714,
-    "Python book": 724.6706618331373
+    "read only (C++: decompress and frame)": 12.220365749672055,
+    "C++ reference book": 117.19015754200518,
+    "C++ fast book": 44.87370466720313,
+    "C++ fast, 1 workers": 30.428843457251787,
+    "C++ fast, 2 workers": 14.252112458460033,
+    "C++ fast, 3 workers": 12.128552959300578,
+    "C++ fast, 4 workers": 12.220529583282769,
+    "C++ fast, 6 workers": 12.384150750003755,
+    "C++ fast, 8 workers": 12.401169459335506,
+    "C++ fast, 10 workers": 12.36244724970311,
+    "Python book": 765.0352546656504
   },
   "million_messages_a_second": {
-    "read only (C++: decompress and frame)": 24.54674506810297,
-    "C++ reference book": 2.7134554074890427,
-    "C++ fast book": 7.016557600628184,
-    "Python book": 0.38945923833326956
+    "read only (C++: decompress and frame)": 23.09502757784266,
+    "C++ reference book": 2.408305355326779,
+    "C++ fast book": 6.289422415490321,
+    "C++ fast, 1 workers": 9.275071015975112,
+    "C++ fast, 2 workers": 19.802656260438702,
+    "C++ fast, 3 workers": 23.269856259610663,
+    "C++ fast, 4 workers": 23.094717956092488,
+    "C++ fast, 6 workers": 22.789587247225203,
+    "C++ fast, 8 workers": 22.75831202254394,
+    "C++ fast, 10 workers": 22.829596624307367,
+    "Python book": 0.368910690427391
   },
   "books_agreeing_with_python": {
     "reference": 8849,
-    "fast": 8849
+    "fast": 8849,
+    "fast, 1 workers": 8849,
+    "fast, 2 workers": 8849,
+    "fast, 3 workers": 8849,
+    "fast, 4 workers": 8849,
+    "fast, 6 workers": 8849,
+    "fast, 8 workers": 8849,
+    "fast, 10 workers": 8849
+  },
+  "workers": {
+    "1": {
+      "reader_seconds": 30.420150291,
+      "reader_wait_seconds": 26.094900142999965,
+      "busiest_worker_vs_even": 1.0
+    },
+    "2": {
+      "reader_seconds": 14.247475959,
+      "reader_wait_seconds": 9.599276742999747,
+      "busiest_worker_vs_even": 1.0031738621360717
+    },
+    "3": {
+      "reader_seconds": 12.123381292,
+      "reader_wait_seconds": 3.091225044999883,
+      "busiest_worker_vs_even": 1.0379052285963812
+    },
+    "4": {
+      "reader_seconds": 12.214628959,
+      "reader_wait_seconds": 1.0407433040000011,
+      "busiest_worker_vs_even": 1.0807201373528674
+    },
+    "6": {
+      "reader_seconds": 12.376840667,
+      "reader_wait_seconds": 0.34134255800001445,
+      "busiest_worker_vs_even": 1.1074958082115753
+    },
+    "8": {
+      "reader_seconds": 12.394262375,
+      "reader_wait_seconds": 0.11203473899999268,
+      "busiest_worker_vs_even": 1.0977750515280893
+    },
+    "10": {
+      "reader_seconds": 12.354706167,
+      "reader_wait_seconds": 0.06034800799999489,
+      "busiest_worker_vs_even": 1.2438282195104324
+    }
   },
   "totals": {
     "orders_left": 0,

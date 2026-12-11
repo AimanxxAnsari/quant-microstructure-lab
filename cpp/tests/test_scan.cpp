@@ -12,15 +12,12 @@
 #include "qml/fast_storage.hpp"
 #include "qml/scan.hpp"
 #include "qml/storage.hpp"
+#include "temp_file.hpp"
 
 namespace {
 
 using namespace qml;
 using namespace qml::testing;
-
-std::string temp_file(const std::string& name) {
-  return (std::filesystem::temp_directory_path() / ("qml_" + name + ".gz")).string();
-}
 
 template <class Storage>
 class ScanTest : public ::testing::Test {};

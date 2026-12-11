@@ -31,8 +31,9 @@ jobs:
         run: uv run pytest
 
   cpp:
-    # The C++ book on its own: GoogleTest under gcc and clang with warnings as errors, and once
-    # more under AddressSanitizer and UndefinedBehaviorSanitizer.
+    # The C++ book on its own: GoogleTest under gcc and clang with warnings as errors, once more
+    # under AddressSanitizer and UndefinedBehaviorSanitizer, and once under ThreadSanitizer for
+    # the parallel scan.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -41,6 +42,7 @@ jobs:
           - { name: gcc, cxx: g++, sanitize: "OFF" }
           - { name: clang, cxx: clang++, sanitize: "OFF" }
           - { name: clang + ASan/UBSan, cxx: clang++, sanitize: "ON" }
+          - { name: clang + TSan, cxx: clang++, sanitize: "OFF", tsan: "ON" }
     name: cpp (${{ matrix.name }})
     steps:
       - uses: actions/checkout@v4
@@ -50,10 +52,13 @@ jobs:
         run: >
           cmake -B build -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Debug
           -DQML_WERROR=ON -DQML_SANITIZE=${{ matrix.sanitize }}
+          -DQML_SANITIZE_THREAD=${{ matrix.tsan || 'OFF' }}
       - name: Build
         run: cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure
+        env:
+          TSAN_OPTIONS: halt_on_error=1
       - name: clang-format
         if: matrix.name == 'clang'
         run: >
