@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive qr execution h4 itch-days h6-tables cpp-test cpp-tsan cpp-check cpp-bench cpp-report h5
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive qr execution h4 itch-days h6-tables laws h6 cpp-test cpp-tsan cpp-check cpp-bench cpp-report h5
 
 install:
 	uv sync --all-groups
@@ -130,3 +130,8 @@ h5: cpp-check cpp-bench cpp-report
 # downloads: run make itch-days first.
 h6-tables:
 	uv run python -m quant_micro.cross_section
+
+laws:
+	uv run python -m quant_micro.studies.laws_study
+
+h6: itch-days h6-tables laws
