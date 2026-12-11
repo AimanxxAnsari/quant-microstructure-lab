@@ -1,4 +1,4 @@
-.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive qr execution h4 itch-days cpp-test cpp-tsan cpp-check cpp-bench cpp-report h5
+.PHONY: install hooks test lint typecheck record quality signs ofi microprice impact volatility seasonality itch h2 kraken-tape h2-kraken predict trade h3 passive qr execution h4 itch-days h6-tables cpp-test cpp-tsan cpp-check cpp-bench cpp-report h5
 
 install:
 	uv sync --all-groups
@@ -69,7 +69,8 @@ itch:
 	gzip -t data/itch/07302019.NASDAQ_ITCH50.gz
 
 # H6: every free full ITCH day Nasdaq publishes (about 31 GB). Each file must have the length
-# the server reports and pass gzip's own CRC check; if itch-days.sha256 is present, the bytes
+# the server reports and pass gzip's own CRC check (then a .ok file marks it complete, and only
+# marked files are used); if itch-days.sha256 is present, the bytes
 # must also match the ones this repo's results came from. Downloads resume where they stopped.
 ITCH_BASE = https://emi.nasdaq.com/ITCH/Nasdaq%20ITCH
 ITCH_DAYS = 01302019 03272019 07302019 08302019 10302019 12302019 01302020
@@ -83,8 +84,9 @@ itch-days:
 	  if [ "$$have" != "$$want" ]; then echo "$$d: downloading"; curl -fL -C - -o $$f "$$url" || exit 1; fi; \
 	  have=$$(wc -c < $$f | tr -d ' '); \
 	  if [ "$$have" != "$$want" ]; then echo "$$d: SIZE MISMATCH ($$have of $$want bytes)"; exit 1; fi; \
+	  if [ -f $$f.ok ]; then echo "$$d: already checked"; continue; fi; \
 	  gzip -t $$f || { echo "$$d: GZIP CHECK FAILED"; exit 1; }; \
-	  echo "$$d: complete, gzip check ok"; \
+	  touch $$f.ok; echo "$$d: complete, gzip check ok"; \
 	done
 	@if [ -f itch-days.sha256 ]; then shasum -a 256 -c itch-days.sha256; fi
 
@@ -123,3 +125,8 @@ cpp-report:
 	uv run python -m quant_micro.studies.cpp_study
 
 h5: cpp-check cpp-bench cpp-report
+
+# H6: a per-stock table for each downloaded day (data/h6, git-ignored). Only complete
+# downloads: run make itch-days first.
+h6-tables:
+	uv run python -m quant_micro.cross_section
