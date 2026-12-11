@@ -84,6 +84,20 @@ def test_alternations_and_continuations_of_the_last_traded_price() -> None:
     assert (s.jumps, s.alternations, s.continuations) == (6, 2, 2)
     s.on_print(10_700, 5, False, hidden=True)  # outside market hours: ignored
     assert s.jumps == 6 and s.hidden_shares == 0
+    assert (s.lit_jumps, s.lit_alternations, s.lit_continuations) == (6, 2, 2)
+
+
+def test_a_midpoint_print_breaks_the_alternation_count_for_all_prints_only() -> None:
+    s = BookStats()
+    # bid 1.00, a hidden print at the mid, ask 1.01, bid, ask: the bounce of a one-tick book
+    for price, hidden in ((10_000, False), (10_050, True), (10_100, False), (10_000, False),
+                          (10_100, False)):  # fmt: skip
+        s.on_print(price, 1, True, hidden=hidden)
+    # all prints: +0.5, +0.5 (not one tick), -1 (alternation), +1 (alternation)
+    assert (s.alternations, s.continuations) == (2, 0)
+    # displayed only: +1, -1 (alternation), +1 (alternation)
+    assert (s.lit_alternations, s.lit_continuations, s.lit_jumps) == (2, 0, 3)
+    assert s.hidden_shares == 1
 
 
 def test_through_the_book() -> None:
@@ -131,6 +145,9 @@ def _hidden(ts: int, shares: int, price: int) -> bytes:
             + _u(4, 8))  # fmt: skip
 
 
+# executions at a stated price can print anywhere, so they make runs of one-tick moves
+EXEC_PRICES = st.tuples(st.just("exec_price"), REFS, SHARES, st.just(True),
+                        st.sampled_from([9_900, 10_000, 10_100, 10_200]))  # fmt: skip
 # Mostly realistic adds (bids below a dollar and half a cent, asks above), so the book is
 # usually two-sided; sometimes any side at any price, so crossed and locked books happen too.
 REAL_ADDS = st.one_of(
@@ -145,7 +162,9 @@ KINDS = st.one_of(
     ADDS,
     EXECS,
     EXECS,
-    st.tuples(st.just("exec_price"), REFS, SHARES, st.booleans(), PRICES),
+    EXEC_PRICES,
+    EXEC_PRICES,
+    EXEC_PRICES,
     st.tuples(st.just("cancel"), REFS, SHARES),
     st.tuples(st.just("delete"), REFS),
     st.tuples(st.just("replace"), REFS, REFS, SHARES, PRICES),
@@ -219,7 +238,8 @@ def test_the_random_streams_exercise_every_statistic() -> None:
     # checked, 7 of 300 streams had any market order and none had a mid change.
     hits: dict[str, int] = {}
     fields = ("time_two_sided", "time_one_tick", "pairs", "impact_n", "alternations",
-              "continuations", "hidden_shares")  # fmt: skip
+              "continuations", "lit_alternations", "lit_continuations",
+              "hidden_shares")  # fmt: skip
 
     @settings(max_examples=300, derandomize=True, deadline=None, database=None)
     @given(stream=STREAMS)

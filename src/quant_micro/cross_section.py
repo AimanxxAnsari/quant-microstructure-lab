@@ -65,10 +65,14 @@ def row(symbol: str, directory: tuple[str, str], s: Mapping[str, Any]) -> dict[s
         "sigma1": math.sqrt(_ratio(s["sum_d2"], pairs)) / (2 * TICK) if pairs else math.nan,
         "impact1": _ratio(s["impact_sum"], s["impact_n"]) / (2 * TICK),
         "pairs": pairs,
-        "eta": _ratio(s["continuations"], 2 * n_alt),
+        "eta": _ratio(s["continuations"], 2 * n_alt),  # every print
         "alternations": n_alt,
         "continuations": s["continuations"],
         "jumps": s["jumps"],
+        "eta_lit": _ratio(s["lit_continuations"], 2 * s["lit_alternations"]),  # displayed only
+        "lit_alternations": s["lit_alternations"],
+        "lit_continuations": s["lit_continuations"],
+        "lit_jumps": s["lit_jumps"],
         "hidden_shares": s["hidden_shares"],
         "impact_by_size_n": list(s["impact_by_size_n"]),
         "impact_by_size_sum": list(s["impact_by_size_sum"]),

@@ -35,6 +35,28 @@ inline constexpr std::size_t kSizes = 32;                    // power-of-two ord
 }
 }  // namespace stats
 
+// Alternations and continuations of one-tick jumps of a last traded price (Dayri and
+// Rosenbaum 2015).
+struct LastPrice {
+  std::int64_t last_price = 0, last_jump = 0, alternations = 0, continuations = 0, jumps = 0;
+
+  void on(std::int64_t price) {
+    if (last_price > 0 && price != last_price) {
+      const std::int64_t jump = price - last_price;
+      if (std::llabs(jump) == stats::kTick && last_jump != 0) {
+        if ((jump > 0) == (last_jump > 0)) {
+          ++continuations;
+        } else {
+          ++alternations;
+        }
+      }
+      last_jump = jump;
+      ++jumps;
+    }
+    last_price = price;
+  }
+};
+
 struct BookStats {
   using Top = std::array<std::int64_t, 4>;  // bid, bid size, ask, ask size
 
@@ -63,7 +85,8 @@ struct BookStats {
   std::optional<Prev> prev;
   std::int64_t impact_sum = 0, impact_n = 0;
   std::array<std::int64_t, stats::kSizes> impact_by_size_n{}, impact_by_size_sum{};
-  std::int64_t last_price = 0, last_jump = 0, alternations = 0, continuations = 0, jumps = 0;
+  LastPrice all;  // every print
+  LastPrice lit;  // displayed executions only (hidden prints can sit mid-spread)
   std::int64_t hidden_shares = 0;
   std::array<std::int64_t, stats::kBuckets> b_time_two_sided{}, b_orders{}, b_shares{}, b_pairs{};
   std::array<double, stats::kBuckets> b_spread_time{}, b_rel_spread_time{}, b_sum_d2{};
@@ -100,19 +123,8 @@ struct BookStats {
   void on_print(std::int64_t price, std::int64_t shares, bool in_hours, bool hidden) {
     if (!in_hours) return;
     if (hidden) hidden_shares += shares;
-    if (last_price > 0 && price != last_price) {
-      const std::int64_t jump = price - last_price;
-      if (std::llabs(jump) == stats::kTick && last_jump != 0) {
-        if ((jump > 0) == (last_jump > 0)) {
-          ++continuations;
-        } else {
-          ++alternations;
-        }
-      }
-      last_jump = jump;
-      ++jumps;
-    }
-    last_price = price;
+    all.on(price);
+    if (!hidden) lit.on(price);
   }
 
   // Counts the market order still being built at the end of the day.

@@ -93,11 +93,16 @@ py::dict stats_state(const qml::BookStats& s) {
       py::cast(std::vector<std::int64_t>(s.impact_by_size_n.begin(), s.impact_by_size_n.end()));
   d["impact_by_size_sum"] =
       py::cast(std::vector<std::int64_t>(s.impact_by_size_sum.begin(), s.impact_by_size_sum.end()));
-  d["last_price"] = s.last_price;
-  d["last_jump"] = s.last_jump;
-  d["alternations"] = s.alternations;
-  d["continuations"] = s.continuations;
-  d["jumps"] = s.jumps;
+  d["last_price"] = s.all.last_price;
+  d["last_jump"] = s.all.last_jump;
+  d["alternations"] = s.all.alternations;
+  d["continuations"] = s.all.continuations;
+  d["jumps"] = s.all.jumps;
+  d["lit_last_price"] = s.lit.last_price;
+  d["lit_last_jump"] = s.lit.last_jump;
+  d["lit_alternations"] = s.lit.alternations;
+  d["lit_continuations"] = s.lit.continuations;
+  d["lit_jumps"] = s.lit.jumps;
   d["hidden_shares"] = s.hidden_shares;
   auto ints = [](const auto& a) { return py::cast(std::vector<std::int64_t>(a.begin(), a.end())); };
   auto reals = [](const auto& a) { return py::cast(std::vector<double>(a.begin(), a.end())); };

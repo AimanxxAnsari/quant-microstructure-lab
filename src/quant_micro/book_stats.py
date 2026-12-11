@@ -77,6 +77,12 @@ class BookStats:
     alternations: int = 0
     continuations: int = 0
     jumps: int = 0
+    # the same from displayed executions only (no hidden prints, which can sit mid-spread)
+    lit_last_price: int = 0
+    lit_last_jump: int = 0
+    lit_alternations: int = 0
+    lit_continuations: int = 0
+    lit_jumps: int = 0
     hidden_shares: int = 0
     # per 15-minute bucket
     b_time_two_sided: list[int] = field(default_factory=lambda: _zeros(N_BUCKETS))
@@ -182,6 +188,18 @@ class BookStats:
             self.last_jump = jump
             self.jumps += 1
         self.last_price = price
+        if hidden:
+            return
+        if self.lit_last_price > 0 and price != self.lit_last_price:
+            jump = price - self.lit_last_price
+            if abs(jump) == TICK and self.lit_last_jump != 0:
+                if (jump > 0) == (self.lit_last_jump > 0):
+                    self.lit_continuations += 1
+                else:
+                    self.lit_alternations += 1
+            self.lit_last_jump = jump
+            self.lit_jumps += 1
+        self.lit_last_price = price
 
     def finish(self) -> None:
         """Count the market order still being built at the end of the day."""
