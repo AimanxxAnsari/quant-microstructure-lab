@@ -27,5 +27,36 @@ jobs:
         run: uv run ruff format --check .
       - name: Type check (strict)
         run: uv run mypy
-      - name: Test (offline; recorded market data is never needed in CI)
+      - name: Test (offline; recorded market data is never needed in CI; builds the C++ book)
         run: uv run pytest
+
+  cpp:
+    # The C++ book on its own: GoogleTest under gcc and clang with warnings as errors, and once
+    # more under AddressSanitizer and UndefinedBehaviorSanitizer.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, cxx: g++, sanitize: "OFF" }
+          - { name: clang, cxx: clang++, sanitize: "OFF" }
+          - { name: clang + ASan/UBSan, cxx: clang++, sanitize: "ON" }
+    name: cpp (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: zlib headers
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - name: Configure
+        run: >
+          cmake -B build -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DCMAKE_BUILD_TYPE=Debug
+          -DQML_WERROR=ON -DQML_SANITIZE=${{ matrix.sanitize }}
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: clang-format
+        if: matrix.name == 'clang'
+        run: >
+          pipx run clang-format==23.1.5 --dry-run --Werror
+          cpp/include/qml/*.hpp cpp/src/*.cpp cpp/tests/*.cpp cpp/tests/*.hpp cpp/bindings/*.cpp
+          benchmarks/*.cpp

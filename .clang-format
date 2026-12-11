@@ -1,0 +1,3 @@
+# C++ style for cpp/: Google style with the same 100-column limit as the Python code.
+BasedOnStyle: Google
+ColumnLimit: 100

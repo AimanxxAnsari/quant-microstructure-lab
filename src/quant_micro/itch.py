@@ -25,9 +25,12 @@ from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, Literal
 
-from quant_micro.errors import DataInputError
+from quant_micro.errors import DataInputError, InvalidParameterError
+
+if TYPE_CHECKING:
+    from quant_micro import _cpp
 
 PRICE_SCALE = 10_000  # Price(4)
 ADD, EXEC, CANCEL = 1, 2, 3  # kinds of order event in Tape.orders
@@ -281,15 +284,73 @@ class ScanResult:
     system_events: list[tuple[int, str]]  # (timestamp ns, event code)
 
 
-def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False) -> ScanResult:
-    """Read a whole ITCH file and build an order book for each of ``symbols``; with ``tape``,
-    each book also records its quotes and trades (``Tape``)."""
+Backend = Literal["python", "cpp", "cpp-reference"]
+BACKENDS: tuple[Backend, ...] = ("python", "cpp", "cpp-reference")
+
+
+def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False,
+         backend: Backend = "python") -> ScanResult:  # fmt: skip
+    """Read a whole ITCH file and build an order book for each of ``symbols``, or with no
+    symbols for every symbol in the Stock Directory (named without padding, in directory
+    order); with ``tape``, each book also records its quotes and trades (``Tape``).
+
+    ``backend`` picks the book: ``"python"`` (this module), or the C++ port in
+    ``quant_micro._cpp`` (H5, ADR-0021) with its fast storage (``"cpp"``) or its plain
+    reference storage (``"cpp-reference"``). All three give the same result, checked message
+    by message in tests/test_cpp_book.py and on a full day by scripts/cpp_check.py.
+    """
+    if backend == "python":
+        return _scan_python(path, symbols, tape)
+    if backend in ("cpp", "cpp-reference"):
+        return _scan_cpp(path, symbols, tape, fast=backend == "cpp")
+    raise InvalidParameterError(f"backend must be one of {BACKENDS}, got {backend!r}")
+
+
+def _scan_cpp(path: Path | str, symbols: tuple[str, ...], tape: bool, fast: bool) -> ScanResult:
+    from quant_micro import _cpp
+
+    if not Path(path).is_file():
+        raise FileNotFoundError(path)
+    run = _cpp.scan_fast if fast else _cpp.scan_reference
+    raw = run(str(path), list(symbols), tape)
+    books = {s: from_cpp(b) for s, b in raw["books"].items()}
+    return ScanResult(books, raw["messages"], Counter(raw["by_type"]), raw["system_events"])
+
+
+def from_cpp(cpp: _cpp.CppBook) -> OrderBook:
+    """The C++ book's state as an ``OrderBook``, so callers never see which book ran."""
+    book = OrderBook(cpp.symbol, in_market_hours=cpp.in_market_hours)
+    book.orders = {ref: Order(*o) for ref, o in cpp.orders.items()}
+    for side in ("B", "S"):
+        book.levels[side] = cpp.levels(side)
+        book._heaps[side] = [-p if side == "B" else p for p in book.levels[side]]
+        heapq.heapify(book._heaps[side])
+    book.counts = Counter(cpp.counts)
+    book.problems = Counter(cpp.problems)
+    book.crossed_events = cpp.crossed_events
+    book.executed_shares = cpp.executed_shares
+    book.hidden_shares = cpp.hidden_shares
+    book.crosses = cpp.crosses
+    if cpp.has_tape:
+        t = Tape(seq=cpp.tape_seq)
+        t.quotes = [tuple(r) for r in cpp.tape_quotes().tolist()]
+        t.trades = [tuple(r) for r in cpp.tape_trades().tolist()]
+        cols = cpp.tape_orders()
+        t.orders = {c: array("q", cols[:, i].tolist()) for i, c in enumerate(ORDER_COLS)}
+        if t.quotes:
+            t._top = t.quotes[-1][2:]
+        book.tape = t
+    return book
+
+
+def _scan_python(path: Path | str, symbols: tuple[str, ...], tape: bool) -> ScanResult:
     want = {s.ljust(8).encode(): s for s in symbols}
     locate: dict[int, OrderBook] = {}
     books = {s: OrderBook(s, tape=Tape() if tape else None) for s in symbols}
     by_type: Counter[str] = Counter()
     events: list[tuple[int, str]] = []
     found: set[str] = set()
+    market_open = False
     n = 0
     with gzip.open(path, "rb") as f:
         for msg in messages(f):  # type: ignore[arg-type]
@@ -302,12 +363,19 @@ def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False) -> Scan
                 code = msg[11:12].decode()
                 events.append((timestamp(ts), code))
                 if code in ("Q", "M"):  # start and end of market hours
+                    market_open = code == "Q"
                     for b in books.values():
-                        b.in_market_hours = code == "Q"
+                        b.in_market_hours = market_open
             elif kind == b"R":
                 _check_length(msg)
                 stock = msg[11:19]
-                if stock in want:
+                if not symbols:  # the whole market
+                    name = stock.decode().rstrip(" ")
+                    if name not in books:
+                        books[name] = OrderBook(name, in_market_hours=market_open,
+                                                tape=Tape() if tape else None)  # fmt: skip
+                    locate[int.from_bytes(msg[1:3], "big")] = books[name]
+                elif stock in want:
                     locate[int.from_bytes(msg[1:3], "big")] = books[want[stock]]
                     found.add(want[stock])
             else:
