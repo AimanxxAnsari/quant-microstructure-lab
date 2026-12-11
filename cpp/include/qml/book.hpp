@@ -18,6 +18,7 @@
 
 #include "qml/errors.hpp"
 #include "qml/itch.hpp"
+#include "qml/stats.hpp"
 #include "qml/storage.hpp"
 
 namespace qml {
@@ -80,8 +81,10 @@ enum class Reduce : std::uint8_t { Execution = 0, Cancel = 1, Delete = 2, Replac
 template <class Storage>
 class BasicBook {
  public:
-  explicit BasicBook(std::string symbol, bool with_tape = false) : symbol_(std::move(symbol)) {
+  explicit BasicBook(std::string symbol, bool with_tape = false, bool with_stats = false)
+      : symbol_(std::move(symbol)) {
     if (with_tape) tape_.emplace();
+    if (with_stats) stats_.emplace();
   }
 
   bool in_market_hours = false;
@@ -94,6 +97,7 @@ class BasicBook {
     if (tape_) ++tape_->seq;
     apply(msg);
     record_top();
+    if (stats_) stats_->on_top(now_, top(), in_market_hours);
   }
 
   // Every check on a message that can raise, without touching any book. The parallel scan runs
@@ -131,6 +135,20 @@ class BasicBook {
   [[nodiscard]] std::int64_t hidden_shares() const noexcept { return hidden_shares_; }
   [[nodiscard]] const std::vector<Cross>& crosses() const noexcept { return crosses_; }
   [[nodiscard]] const std::optional<Tape>& tape() const noexcept { return tape_; }
+  [[nodiscard]] const std::optional<BookStats>& stats() const noexcept { return stats_; }
+  // Counts the market order still being built (end of the day).
+  void finish_stats() {
+    if (stats_) stats_->finish();
+  }
+
+  // (bid, bid size, ask, ask size); 0 for an empty side, and a price of 0 counts as empty,
+  // as `bid or 0` does in Python.
+  [[nodiscard]] BookStats::Top top() const {
+    const std::int64_t bid = store_.best(Side::Buy).value_or(0);
+    const std::int64_t ask = store_.best(Side::Sell).value_or(0);
+    return {bid, bid ? store_.level(Side::Buy, static_cast<std::uint32_t>(bid)) : 0, ask,
+            ask ? store_.level(Side::Sell, static_cast<std::uint32_t>(ask)) : 0};
+  }
 
  private:
   static std::int64_t sign(Side side) noexcept { return side == Side::Buy ? 1 : -1; }
@@ -188,6 +206,7 @@ class BasicBook {
         const std::uint32_t shares = be32(m, 20);
         hidden_shares_ += shares;
         if (tape_) tape_->trades.push_back({tape_->seq, now_, be32(m, 32), shares, 0, 1});
+        if (stats_) stats_->on_print(be32(m, 32), shares, in_market_hours, true);
         break;
       }
       case 'Q':
@@ -225,11 +244,13 @@ class BasicBook {
   // Before an execution changes the book: the trade at the order's price
   // (unless given) with the true sign from the resting order's side.
   void record_trade(std::uint64_t ref, std::uint32_t shares, std::optional<std::uint32_t> price) {
-    if (!tape_) return;
+    if (!tape_ && !stats_) return;
     const Order* order = store_.find(ref);
     if (order == nullptr) return;
     const std::int64_t s = order->side == Side::Buy ? -1 : 1;
-    tape_->trades.push_back({tape_->seq, now_, price.value_or(order->price), shares, s, 0});
+    const std::uint32_t at = price.value_or(order->price);
+    if (tape_) tape_->trades.push_back({tape_->seq, now_, at, shares, s, 0});
+    if (stats_) stats_->on_execution(now_, at, shares, s, in_market_hours);
   }
 
   void check_cross() {
@@ -241,15 +262,10 @@ class BasicBook {
 
   void record_top() {
     if (!tape_) return;
-    // A price of 0 counts as an empty side, as `bid or 0` does in Python.
-    const std::int64_t bid = store_.best(Side::Buy).value_or(0);
-    const std::int64_t ask = store_.best(Side::Sell).value_or(0);
-    const std::array<std::int64_t, 4> top = {
-        bid, bid ? store_.level(Side::Buy, static_cast<std::uint32_t>(bid)) : 0, ask,
-        ask ? store_.level(Side::Sell, static_cast<std::uint32_t>(ask)) : 0};
-    if (top != tape_->top) {
-      tape_->top = top;
-      tape_->quotes.push_back({tape_->seq, now_, top[0], top[1], top[2], top[3]});
+    const auto now = top();
+    if (now != tape_->top) {
+      tape_->top = now;
+      tape_->quotes.push_back({tape_->seq, now_, now[0], now[1], now[2], now[3]});
     }
   }
 
@@ -262,6 +278,7 @@ class BasicBook {
   std::int64_t hidden_shares_ = 0;
   std::vector<Cross> crosses_;
   std::optional<Tape> tape_;
+  std::optional<BookStats> stats_;
   std::int64_t now_ = 0;  // timestamp of the message being applied
 };
 

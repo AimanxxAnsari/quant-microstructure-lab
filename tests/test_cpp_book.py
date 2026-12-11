@@ -73,7 +73,7 @@ MESSAGES = st.one_of(
     st.just(trading_action(LOC)),
     st.sampled_from(["open", "close"]),  # market hours start or end
 )
-STREAMS = st.lists(MESSAGES, max_size=120)
+STREAMS = st.lists(MESSAGES, min_size=30, max_size=150)  # short lists test little
 
 
 CPP_BOOKS = (_cpp.ReferenceBook, _cpp.FastBook)
@@ -164,6 +164,32 @@ def test_whole_market_scans_agree(tmp_path: Path, stream: list[bytes | str]) -> 
             for s in py.books:
                 assert state(cpp.books[s]) == state(py.books[s])
                 assert cpp.books[s].in_market_hours == py.books[s].in_market_hours
+
+
+@settings(max_examples=20, derandomize=True, deadline=None,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])  # fmt: skip
+@given(STREAMS)
+def test_whole_market_statistics_agree(tmp_path: Path, stream: list[bytes | str]) -> None:
+    # The H6 statistics through whole scans: finished at the end, the same whichever book and
+    # however many workers.
+    path = _as_file(tmp_path, stream)
+    py = scan(path, (), backend="python", stats=True)
+    for backend, workers in [(b, w) for b in CPP_BACKENDS for w in (0, 2)]:
+        cpp = scan(path, (), backend=backend, workers=workers, stats=True)
+        assert cpp.directory == py.directory
+        for s in py.books:
+            a, b = cpp.books[s].stats, py.books[s].stats
+            assert a is not None and b is not None and a.state() == b.state()
+            assert a.run is None  # finished
+
+
+def test_directory_fields(tmp_path: Path) -> None:
+    msgs = [directory(3, "SPY", etp="Y", classification="Q"), directory(4, "AAPL")]
+    path = write(tmp_path / "d.gz", msgs)
+    for backend in BACKENDS:
+        res = scan(path, (), backend=backend)
+        assert res.directory == {"SPY": ("Q", "Y"), "AAPL": ("C", "N")}
+    assert scan(path, ("AAPL",), backend="cpp").directory == {"AAPL": ("C", "N")}
 
 
 def test_whole_market_names_order_and_hours(tmp_path: Path) -> None:

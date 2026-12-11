@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal
 
+from quant_micro.book_stats import BookStats
 from quant_micro.errors import DataInputError, InvalidParameterError
 
 if TYPE_CHECKING:
@@ -139,6 +140,7 @@ class OrderBook:
     hidden_shares: int = 0  # non-displayed trades (P)
     crosses: list[tuple[str, int, int]] = field(default_factory=list)  # (type, price, shares)
     tape: Tape | None = None
+    stats: BookStats | None = None  # whole-market statistics (H6), off unless asked for
     _now: int = 0  # timestamp of the message being applied
     _heaps: dict[str, list[int]] = field(default_factory=lambda: {"B": [], "S": []})
 
@@ -209,20 +211,28 @@ class OrderBook:
     def _record_trade(self, ts: int, ref: int, shares: int, price: int | None) -> None:
         """Before an execution changes the book: price (the order's own unless given) and the
         true sign from the resting order's side."""
-        if self.tape is None:
+        if self.tape is None and self.stats is None:
             return
         order = self.orders.get(ref)
-        if order is not None:
-            sign = -1 if order.side == "B" else 1
-            self.tape.trades.append((self.tape.seq, ts, order.price if price is None else price,
-                                     shares, sign, 0))  # fmt: skip
+        if order is None:
+            return
+        sign = -1 if order.side == "B" else 1
+        at = order.price if price is None else price
+        if self.tape is not None:
+            self.tape.trades.append((self.tape.seq, ts, at, shares, sign, 0))
+        if self.stats is not None:
+            self.stats.on_execution(ts, at, shares, sign, self.in_market_hours)
+
+    def top(self) -> tuple[int, int, int, int]:
+        """(bid, bid size, ask, ask size); 0 for an empty side."""
+        bid, ask = self.best("B"), self.best("S")
+        return (bid or 0, self.levels["B"].get(bid, 0) if bid else 0,
+                ask or 0, self.levels["S"].get(ask, 0) if ask else 0)  # fmt: skip
 
     def _record_top(self, ts: int) -> None:
         if self.tape is None:
             return
-        bid, ask = self.best("B"), self.best("S")
-        top = (bid or 0, self.levels["B"].get(bid, 0) if bid else 0,
-               ask or 0, self.levels["S"].get(ask, 0) if ask else 0)  # fmt: skip
+        top = self.top()
         if top != self.tape._top:
             self.tape._top = top
             self.tape.quotes.append((self.tape.seq, ts, *top))
@@ -237,6 +247,8 @@ class OrderBook:
             self.tape.seq += 1
         self._apply(kind, body, ts)
         self._record_top(ts)
+        if self.stats is not None:
+            self.stats.on_top(ts, self.top(), self.in_market_hours)
 
     def _apply(self, kind: str, body: bytes, ts: int) -> None:
         if kind in "AF":
@@ -271,6 +283,8 @@ class OrderBook:
             self.hidden_shares += shares
             if self.tape is not None:
                 self.tape.trades.append((self.tape.seq, ts, trade_price, shares, 0, 1))
+            if self.stats is not None:
+                self.stats.on_print(trade_price, shares, self.in_market_hours, hidden=True)
         elif kind == "Q":
             shares, _, price, _, cross_type = _CROSS.unpack_from(body)
             self.crosses.append((cross_type.decode(), price, shares))
@@ -282,6 +296,8 @@ class ScanResult:
     messages: int  # all messages in the file
     by_type: Counter[str]
     system_events: list[tuple[int, str]]  # (timestamp ns, event code)
+    # per book, from the Stock Directory: (issue classification, ETP flag), spaces if unlisted
+    directory: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 Backend = Literal["python", "cpp", "cpp-reference"]
@@ -289,7 +305,8 @@ BACKENDS: tuple[Backend, ...] = ("python", "cpp", "cpp-reference")
 
 
 def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False,
-         backend: Backend = "python", workers: int = 0) -> ScanResult:  # fmt: skip
+         backend: Backend = "python", workers: int = 0,
+         stats: bool = False) -> ScanResult:  # fmt: skip
     """Read a whole ITCH file and build an order book for each of ``symbols``, or with no
     symbols for every symbol in the Stock Directory (named without padding, in directory
     order); with ``tape``, each book also records its quotes and trades (``Tape``).
@@ -302,28 +319,32 @@ def scan(path: Path | str, symbols: tuple[str, ...], tape: bool = False,
     ``workers`` (C++ only): with 0 the books run on one thread; with n >= 1 one thread reads
     and n threads run the books, each book on one of them, with the same result (H5.4,
     ADR-0022).
+
+    ``stats``: every book also collects the H6 statistics (``book_stats.BookStats``), finished
+    at the end of the file.
     """
     if workers < 0 or (workers and backend == "python"):
         raise InvalidParameterError(
             f"workers must be 0 for the Python book and 0 or more for C++, got {workers}"
         )
     if backend == "python":
-        return _scan_python(path, symbols, tape)
+        return _scan_python(path, symbols, tape, stats)
     if backend in ("cpp", "cpp-reference"):
-        return _scan_cpp(path, symbols, tape, fast=backend == "cpp", workers=workers)
+        return _scan_cpp(path, symbols, tape, fast=backend == "cpp", workers=workers, stats=stats)
     raise InvalidParameterError(f"backend must be one of {BACKENDS}, got {backend!r}")
 
 
 def _scan_cpp(path: Path | str, symbols: tuple[str, ...], tape: bool, fast: bool,
-              workers: int) -> ScanResult:  # fmt: skip
+              workers: int, stats: bool) -> ScanResult:  # fmt: skip
     from quant_micro import _cpp
 
     if not Path(path).is_file():
         raise FileNotFoundError(path)
     run = _cpp.scan_fast if fast else _cpp.scan_reference
-    raw = run(str(path), list(symbols), tape, workers)
+    raw = run(str(path), list(symbols), tape, workers, stats)
     books = {s: from_cpp(b) for s, b in raw["books"].items()}
-    return ScanResult(books, raw["messages"], Counter(raw["by_type"]), raw["system_events"])
+    return ScanResult(books, raw["messages"], Counter(raw["by_type"]), raw["system_events"],
+                      raw["directory"])  # fmt: skip
 
 
 def from_cpp(cpp: _cpp.CppBook) -> OrderBook:
@@ -340,6 +361,8 @@ def from_cpp(cpp: _cpp.CppBook) -> OrderBook:
     book.executed_shares = cpp.executed_shares
     book.hidden_shares = cpp.hidden_shares
     book.crosses = cpp.crosses
+    if cpp.has_stats:
+        book.stats = BookStats.from_state(cpp.stats_state())
     if cpp.has_tape:
         t = Tape(seq=cpp.tape_seq)
         t.quotes = [tuple(r) for r in cpp.tape_quotes().tolist()]
@@ -352,10 +375,17 @@ def from_cpp(cpp: _cpp.CppBook) -> OrderBook:
     return book
 
 
-def _scan_python(path: Path | str, symbols: tuple[str, ...], tape: bool) -> ScanResult:
+def _scan_python(path: Path | str, symbols: tuple[str, ...], tape: bool,
+                 stats: bool) -> ScanResult:  # fmt: skip
     want = {s.ljust(8).encode(): s for s in symbols}
     locate: dict[int, OrderBook] = {}
-    books = {s: OrderBook(s, tape=Tape() if tape else None) for s in symbols}
+
+    def new_book(name: str, market_open: bool) -> OrderBook:
+        return OrderBook(name, in_market_hours=market_open, tape=Tape() if tape else None,
+                         stats=BookStats() if stats else None)  # fmt: skip
+
+    books = {s: new_book(s, False) for s in symbols}
+    directory = {s: (" ", " ") for s in symbols}
     by_type: Counter[str] = Counter()
     events: list[tuple[int, str]] = []
     found: set[str] = set()
@@ -381,12 +411,13 @@ def _scan_python(path: Path | str, symbols: tuple[str, ...], tape: bool) -> Scan
                 if not symbols:  # the whole market
                     name = stock.decode().rstrip(" ")
                     if name not in books:
-                        books[name] = OrderBook(name, in_market_hours=market_open,
-                                                tape=Tape() if tape else None)  # fmt: skip
+                        books[name] = new_book(name, market_open)
                     locate[int.from_bytes(msg[1:3], "big")] = books[name]
+                    directory[name] = (msg[26:27].decode(), msg[33:34].decode())
                 elif stock in want:
                     locate[int.from_bytes(msg[1:3], "big")] = books[want[stock]]
                     found.add(want[stock])
+                    directory[want[stock]] = (msg[26:27].decode(), msg[33:34].decode())
             else:
                 target = locate.get(int.from_bytes(msg[1:3], "big"))
                 if target is not None:
@@ -395,4 +426,7 @@ def _scan_python(path: Path | str, symbols: tuple[str, ...], tape: bool) -> Scan
     missing = [s for s in symbols if s not in found]
     if missing:
         raise DataInputError(f"symbols not in the Stock Directory: {missing}")
-    return ScanResult(books, n, by_type, events)
+    for b in books.values():
+        if b.stats is not None:
+            b.stats.finish()
+    return ScanResult(books, n, by_type, events, directory)

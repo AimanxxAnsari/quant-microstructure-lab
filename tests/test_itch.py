@@ -26,35 +26,43 @@ def system(code: str, ts: int = 0) -> bytes:
     return _hdr("S", 0, ts) + code.encode()  # 12 bytes
 
 
-def directory(locate: int, stock: str) -> bytes:
-    # stock at 11 (8), then 20 bytes of fields this parser does not use: 39 bytes in all
-    return _hdr("R", locate) + stock.ljust(8).encode() + b"Q" + b"N" + _u(100, 4) + b"\x00" * 14
+def directory(locate: int, stock: str, etp: str = "N", classification: str = "C") -> bytes:
+    # stock at 11 (8), market category 19, financial status 20, round lot 21 (4), round lots
+    # only 25, issue classification 26, subtype 27 (2), authenticity 29, short sale 30, IPO
+    # 31, LULD tier 32, ETP flag 33, leverage 34 (4), inverse 38: 39 bytes in all
+    return (_hdr("R", locate) + stock.ljust(8).encode() + b"Q" + b"N" + _u(100, 4) + b"N"
+            + classification.encode() + b"Z " + b"P" + b"N" + b" " + b"1" + etp.encode()
+            + _u(0, 4) + b"N")  # fmt: skip
 
 
-def add(locate: int, ref: int, side: str, shares: int, stock: str, price: int) -> bytes:
-    return (_hdr("A", locate) + _u(ref, 8) + side.encode() + _u(shares, 4)
+def add(
+    locate: int, ref: int, side: str, shares: int, stock: str, price: int, ts: int = 0
+) -> bytes:
+    return (_hdr("A", locate, ts) + _u(ref, 8) + side.encode() + _u(shares, 4)
             + stock.ljust(8).encode() + _u(price, 4))  # fmt: skip
 
 
-def execute(locate: int, ref: int, shares: int) -> bytes:
-    return _hdr("E", locate) + _u(ref, 8) + _u(shares, 4) + _u(1, 8)
+def execute(locate: int, ref: int, shares: int, ts: int = 0) -> bytes:
+    return _hdr("E", locate, ts) + _u(ref, 8) + _u(shares, 4) + _u(1, 8)
 
 
-def execute_price(locate: int, ref: int, shares: int, printable: bool, price: int) -> bytes:
-    return (_hdr("C", locate) + _u(ref, 8) + _u(shares, 4) + _u(2, 8)
+def execute_price(
+    locate: int, ref: int, shares: int, printable: bool, price: int, ts: int = 0
+) -> bytes:
+    return (_hdr("C", locate, ts) + _u(ref, 8) + _u(shares, 4) + _u(2, 8)
             + (b"Y" if printable else b"N") + _u(price, 4))  # fmt: skip
 
 
-def cancel(locate: int, ref: int, shares: int) -> bytes:
-    return _hdr("X", locate) + _u(ref, 8) + _u(shares, 4)
+def cancel(locate: int, ref: int, shares: int, ts: int = 0) -> bytes:
+    return _hdr("X", locate, ts) + _u(ref, 8) + _u(shares, 4)
 
 
-def delete(locate: int, ref: int) -> bytes:
-    return _hdr("D", locate) + _u(ref, 8)
+def delete(locate: int, ref: int, ts: int = 0) -> bytes:
+    return _hdr("D", locate, ts) + _u(ref, 8)
 
 
-def replace(locate: int, old: int, new: int, shares: int, price: int) -> bytes:
-    return _hdr("U", locate) + _u(old, 8) + _u(new, 8) + _u(shares, 4) + _u(price, 4)
+def replace(locate: int, old: int, new: int, shares: int, price: int, ts: int = 0) -> bytes:
+    return _hdr("U", locate, ts) + _u(old, 8) + _u(new, 8) + _u(shares, 4) + _u(price, 4)
 
 
 def cross(locate: int, shares: int, stock: str, price: int, kind: str) -> bytes:

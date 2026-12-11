@@ -153,6 +153,11 @@ std::string list_repr(const std::vector<std::string>& items) {
 
 namespace {
 
+struct BookFlags {
+  bool tape = false;
+  bool stats = false;
+};
+
 template <class Storage>
 struct Route {
   BasicBook<Storage>* book = nullptr;
@@ -196,7 +201,7 @@ class ParallelSink {
 // Reads the file, keeps the Stock Directory and market hours, and hands each chosen symbol's
 // messages to the sink. Returns whether the market is open at the end of the file.
 template <class Storage, class Sink>
-bool route(const std::string& path, const std::vector<std::string>& symbols, bool with_tape,
+bool route(const std::string& path, const std::vector<std::string>& symbols, BookFlags flags,
            ScanResult<Storage>& res, Sink& sink, bool threaded_read) {
   using Book = BasicBook<Storage>;
   const bool whole_market = symbols.empty();
@@ -204,7 +209,8 @@ bool route(const std::string& path, const std::vector<std::string>& symbols, boo
   std::vector<std::optional<std::array<char, 8>>> padded;
   std::vector<std::size_t> worker_of;  // per book, in res.books order
   for (const auto& s : symbols) {
-    res.books.push_back(std::make_unique<Book>(s, with_tape));
+    res.books.push_back(std::make_unique<Book>(s, flags.tape, flags.stats));
+    res.directory.push_back({' ', ' '});
     worker_of.push_back(sink.assign());
     if (s.size() > 8) {
       padded.emplace_back();
@@ -239,16 +245,19 @@ bool route(const std::string& path, const std::vector<std::string>& symbols, boo
         name.erase(name.find_last_not_of(' ') + 1);
         const auto [it, created] = by_name.try_emplace(name, res.books.size());
         if (created) {
-          res.books.push_back(std::make_unique<Book>(name, with_tape));
+          res.books.push_back(std::make_unique<Book>(name, flags.tape, flags.stats));
+          res.directory.push_back({' ', ' '});
           res.books.back()->in_market_hours = market_open;
           worker_of.push_back(sink.assign());
         }
         by_locate[itch::locate(msg)] = {res.books[it->second].get(), worker_of[it->second]};
+        res.directory[it->second] = {static_cast<char>(msg[26]), static_cast<char>(msg[33])};
         return;
       }
       for (std::size_t i = 0; i < padded.size(); ++i) {
         if (padded[i] && std::memcmp(msg.data() + 11, padded[i]->data(), 8) == 0) {
           by_locate[itch::locate(msg)] = {res.books[i].get(), worker_of[i]};
+          res.directory[i] = {static_cast<char>(msg[26]), static_cast<char>(msg[33])};
           found[i] = true;
         }
       }
@@ -277,22 +286,27 @@ bool route(const std::string& path, const std::vector<std::string>& symbols, boo
 
 template <class Storage>
 ScanResult<Storage> scan(const std::string& path, const std::vector<std::string>& symbols,
-                         bool with_tape, int workers) {
+                         bool with_tape, int workers, bool with_stats) {
+  const BookFlags flags{with_tape, with_stats};
   ScanResult<Storage> res;
   if (workers <= 0) {
     SerialSink<Storage> sink(res);
-    route(path, symbols, with_tape, res, sink, /*threaded_read=*/false);
+    route(path, symbols, flags, res, sink, /*threaded_read=*/false);
+    for (auto& b : res.books) b->finish_stats();
     return res;
   }
   ParallelSink<Storage> sink(workers);  // joined before `res` goes, even on an error
   const auto t0 = std::chrono::steady_clock::now();
-  const bool open = route(path, symbols, with_tape, res, sink, /*threaded_read=*/true);
+  const bool open = route(path, symbols, flags, res, sink, /*threaded_read=*/true);
   res.reader_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   res.reader_wait_seconds = sink.workers().wait_seconds();
   sink.workers().finish();
   sink.workers().rethrow();
   // A book that got no message after the last open or close still holds an older flag.
-  for (auto& b : res.books) b->in_market_hours = open;
+  for (auto& b : res.books) {
+    b->in_market_hours = open;
+    b->finish_stats();
+  }
   res.worker_messages = sink.workers().messages();
   return res;
 }
@@ -304,8 +318,9 @@ std::int64_t count_messages(const std::string& path) {
 }
 
 template ScanResult<StdStorage> scan<StdStorage>(const std::string&,
-                                                 const std::vector<std::string>&, bool, int);
+                                                 const std::vector<std::string>&, bool, int, bool);
 template ScanResult<FastStorage> scan<FastStorage>(const std::string&,
-                                                   const std::vector<std::string>&, bool, int);
+                                                   const std::vector<std::string>&, bool, int,
+                                                   bool);
 
 }  // namespace qml
