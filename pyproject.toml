@@ -3,6 +3,8 @@ name = "quant-microstructure-lab"
 version = "0.1.0"
 description = "Market microstructure research on public data: Kraken order books recorded and checked against the exchange checksum, and Nasdaq ITCH order books rebuilt order by order."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "AimanxxAnsari", email = "48129598+AimanxxAnsari@users.noreply.github.com" }
 ]
