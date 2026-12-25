@@ -1090,6 +1090,13 @@ statistics computed from them are published, for non-commercial research.
 Not affiliated with or endorsed by Nasdaq or Kraken. Binance was used at first and removed on
 2026-12-05 (ADR-0013): its terms limit use of its data to personal or internal use.
 
+## Licence
+
+The code is released under the [MIT licence](LICENSE). The licence covers the code only. The
+Nasdaq ITCH sample data and the Kraken market data are not covered by it and are not
+redistributed here: fetch them yourself under their own terms, listed in
+[Data sources and terms](#data-sources-and-terms) above.
+
 ## Roadmap
 
 | Part | Topic | Progress |
